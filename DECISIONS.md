@@ -4,8 +4,9 @@ Calls made while finishing Typeslayer without asking. Newest at the bottom.
 
 ## Process
 
-- **Work happens on the `finish-game` branch.** `main` is left at the last
-  commit the author made; merge with `git merge finish-game` (fast-forward).
+- **Work happened on the `finish-game` branch** so `main` stayed at the
+  author's last commit until they approved; it has since been fast-forwarded
+  into `main`.
 - **Brainstorming / design-interview skills were skipped** because the brief
   says not to ask questions.
 

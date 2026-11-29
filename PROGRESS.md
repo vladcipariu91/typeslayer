@@ -9,7 +9,7 @@ title screen to game over or victory. `cargo fmt --all --check`,
 `cargo clippy --workspace --all-targets -- -D warnings` and
 `cargo test --workspace` all pass (92 tests, 1 ignored screen gallery).
 
-All work is on the `finish-game` branch; `main` is untouched.
+The work was done on the `finish-game` branch and fast-forwarded into `main`.
 
 ## Done
 
