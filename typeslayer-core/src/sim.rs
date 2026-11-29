@@ -7,13 +7,11 @@
 
 use rand::RngExt;
 
+use crate::balance::TICK_SECONDS;
 use crate::enemy::{Enemy, EnemyId};
 use crate::game::{Game, Input, Phase, Stats};
 use crate::words::WordBank;
 use crate::{GameRng, seeded_rng};
-
-/// Time step used by [`simulate`], matching a 60 Hz frontend.
-pub const SIM_STEP: f32 = 1.0 / 60.0;
 
 /// How well the bot types.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -160,8 +158,8 @@ pub fn simulate(bank: &WordBank, seed: u64, profile: BotProfile, limit_seconds: 
     let mut game = Game::new(bank.clone(), seed);
     let mut bot = Bot::new(profile, seed ^ 0x9e37_79b9_7f4a_7c15);
     while game.phase() == Phase::Playing && game.stats().elapsed < limit_seconds {
-        bot.act(&mut game, SIM_STEP);
-        game.update(SIM_STEP);
+        bot.act(&mut game, TICK_SECONDS);
+        game.tick();
     }
     RunReport {
         seed,

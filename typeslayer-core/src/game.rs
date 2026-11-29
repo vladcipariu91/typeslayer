@@ -13,10 +13,11 @@ use rand::seq::IndexedRandom;
 use crate::balance::{
     BOSS_BONUS, BOSS_KNOCKBACK, BOSS_MAX_MINIONS, BOSS_MINION_INTERVAL, BOSS_MINION_SPEED,
     BOSS_SPEED, BOSS_WORDS, COMBO_CAP, COMBO_STEP, FIRST_WAVE_DELAY, INTERMISSION,
-    MAX_PENDING_EVENTS, MAX_STEP, PLAYER_MAX_HP, RECENT_WORDS, SPAWN_JITTER, TOTAL_WAVES,
-    WAVE_BONUS, WAVE_HEAL, WORD_PICK_ATTEMPTS,
+    MAX_PENDING_EVENTS, MAX_REPLAY_INPUTS, MAX_STEP, PLAYER_MAX_HP, RECENT_WORDS, RULES_VERSION,
+    SPAWN_JITTER, TICK_SECONDS, TOTAL_WAVES, WAVE_BONUS, WAVE_HEAL, WORD_PICK_ATTEMPTS,
 };
 use crate::enemy::{Enemy, EnemyId, EnemyKind};
+use crate::replay::Replay;
 use crate::waves;
 use crate::words::{Difficulty, WordBank};
 use crate::{GameRng, seeded_rng};
@@ -172,6 +173,14 @@ pub struct Game {
     phase: Phase,
     events: Vec<GameEvent>,
     recent_words: VecDeque<String>,
+    /// Fixed steps simulated so far.
+    ticks: u32,
+    /// Real time handed to `update` that has not yet filled a whole tick.
+    accumulator: f32,
+    /// Every input that had an effect, with the tick it arrived on.
+    recorded: Vec<(u32, Input)>,
+    /// False once `recorded` hit its cap and stopped being a full record.
+    recording_complete: bool,
 }
 
 impl Game {
@@ -197,6 +206,10 @@ impl Game {
             phase: Phase::Playing,
             events: Vec::new(),
             recent_words: VecDeque::new(),
+            ticks: 0,
+            accumulator: 0.0,
+            recorded: Vec::new(),
+            recording_complete: true,
         }
     }
 
@@ -250,13 +263,30 @@ impl Game {
 
     // ----- driving the game -----------------------------------------------
 
-    /// Advances the run by `dt` seconds. Negative, NaN or infinite values are
-    /// ignored and long steps are clamped to [`MAX_STEP`].
+    /// Advances the run by `dt` seconds of real time. Negative, NaN or
+    /// infinite values are ignored and long steps are clamped to [`MAX_STEP`].
+    ///
+    /// The game itself only ever moves in whole ticks of [`TICK_SECONDS`];
+    /// this banks `dt` and runs as many ticks as it covers, so the frame rate
+    /// of the caller never changes how a run plays out.
     pub fn update(&mut self, dt: f32) {
         if self.phase != Phase::Playing || !dt.is_finite() || dt <= 0.0 {
             return;
         }
-        let dt = dt.min(MAX_STEP);
+        self.accumulator += dt.min(MAX_STEP);
+        while self.accumulator >= TICK_SECONDS && self.phase == Phase::Playing {
+            self.accumulator -= TICK_SECONDS;
+            self.tick();
+        }
+    }
+
+    /// Advances the run by exactly one tick. Does nothing once it is over.
+    pub fn tick(&mut self) {
+        if self.phase != Phase::Playing {
+            return;
+        }
+        let dt = TICK_SECONDS;
+        self.ticks = self.ticks.saturating_add(1);
 
         self.stats.elapsed += dt;
         if !self.enemies.is_empty() {
@@ -279,9 +309,24 @@ impl Game {
     }
 
     /// Applies one player action. Ignored once the run is over.
+    ///
+    /// Inputs that change nothing (a symbol, a letter with no enemy on the
+    /// field, Backspace on an empty buffer) are dropped here and never
+    /// recorded, so a replay holds only what mattered.
     pub fn handle_input(&mut self, input: Input) {
         if self.phase != Phase::Playing {
             return;
+        }
+        let input = match input {
+            Input::Backspace | Input::Clear if self.typed.is_empty() => return,
+            Input::Char(c) if !c.is_ascii_alphabetic() || self.enemies.is_empty() => return,
+            Input::Char(c) => Input::Char(c.to_ascii_lowercase()),
+            other => other,
+        };
+        if self.recorded.len() < MAX_REPLAY_INPUTS {
+            self.recorded.push((self.ticks, input));
+        } else {
+            self.recording_complete = false;
         }
         match input {
             Input::Backspace => {
@@ -292,13 +337,28 @@ impl Game {
         }
     }
 
+    /// Number of ticks simulated so far.
+    pub fn ticks(&self) -> u32 {
+        self.ticks
+    }
+
+    /// Everything needed to re-run this game exactly: its seed, how long it
+    /// has run, and each input with its tick. `None` if the run was so long
+    /// that the record had to be cut off.
+    pub fn replay(&self) -> Option<Replay> {
+        self.recording_complete.then(|| Replay {
+            rules_version: RULES_VERSION,
+            seed: self.seed,
+            ticks: self.ticks,
+            inputs: self.recorded.clone(),
+        })
+    }
+
     // ----- typing ----------------------------------------------------------
 
+    /// `c` is a lower-case letter and at least one enemy is out; both are
+    /// checked by `handle_input`.
     fn type_char(&mut self, c: char) {
-        if !c.is_ascii_alphabetic() || self.enemies.is_empty() {
-            return;
-        }
-        let c = c.to_ascii_lowercase();
         self.stats.keystrokes += 1;
 
         self.typed.push(c);
@@ -700,9 +760,9 @@ mod tests {
     }
 
     fn run(game: &mut Game, seconds: f32) {
-        let steps = (seconds / 0.05).round() as u32;
-        for _ in 0..steps {
-            game.update(0.05);
+        let ticks = (seconds / TICK_SECONDS).round() as u32;
+        for _ in 0..ticks {
+            game.tick();
         }
     }
 
@@ -928,7 +988,12 @@ mod tests {
         assert_eq!(game.enemies()[0].distance, 0.9);
 
         game.update(60.0);
-        assert_eq!(game.stats().elapsed, MAX_STEP);
+        let elapsed = game.stats().elapsed;
+        assert!(
+            elapsed > MAX_STEP - 2.0 * TICK_SECONDS && elapsed <= MAX_STEP + 1e-6,
+            "{elapsed}"
+        );
+        assert_eq!(game.ticks(), (elapsed / TICK_SECONDS).round() as u32);
         assert!(game.enemies()[0].distance > 0.88);
     }
 

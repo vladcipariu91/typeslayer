@@ -135,3 +135,45 @@ target, so a human at the same speed will do somewhat worse.
   a median 3:02). That is deliberate: the early waves are the tutorial.
 - `balance_targets_hold` in `typeslayer-core/tests/full_run.rs` pins the broad
   shape of this table so later tuning cannot silently break it.
+
+## Online leaderboard
+
+Agreed with the author in conversation on 2026-11-29; built on the
+`leaderboard` branch.
+
+- **What it is.** A public, free-for-all leaderboard. The game will be
+  distributed closed-source on itch.io; the repository is private.
+- **Host: Firebase** (Firestore plus Cloud Functions), chosen over a Hetzner VM
+  because it costs nothing at this scale and there is no server to maintain.
+- **Daily run.** Everyone plays the same seed each day, so scores compare. The
+  server hands out the seed, so tomorrow's run cannot be practised today.
+  Normal play with random seeds stays local and unranked.
+- **Scores are computed by the server, never reported by the game.** The game
+  submits a replay (seed plus each keystroke and its tick); the server re-runs
+  it with its own copy of `typeslayer-core` and stores what it gets. Chosen
+  over trusting the client because a download on itch.io cannot be recalled:
+  switching to replays after the board is polluted would cut off every copy
+  already out there. Server-run live games were ruled out (constant
+  connection, lag, always-on server).
+- **Fixed tick.** To make replays exact the core now advances only in ticks of
+  1/60 s. `update(dt)` banks real time and runs whole ticks; `tick()` runs
+  one. Balance figures are unchanged (the simulation already stepped at 60 Hz).
+- **Only effective inputs are recorded.** A letter with no enemy out, a symbol,
+  Backspace on an empty buffer: none reach the replay. That keeps replays
+  small and gives each run exactly one valid record, which `verify` exploits:
+  after re-running, the record the game produces must equal the one submitted.
+- **`RULES_VERSION`** must be bumped whenever balance, words or logic change in
+  a way that alters how a replay plays out. The server accepts only its own
+  version, so old copies of the game are told to update.
+- **Bots cannot be prevented, only bounded.** A replay proves a score follows
+  from the rules, not that a person typed it. `verify` rejects an average
+  above 300 WPM or 30 correct keys inside one second. Best effort, and said so.
+- **Unique names without accounts.** A name is reserved on first use (case-
+  insensitive) and tied to a secret key saved on the player's machine. A
+  recovery code, shown at registration and renewable from any signed-in
+  machine, moves the name to another computer. No email, no password. Losing
+  both key and code loses the name; the owner can free it by hand.
+- **Several players per machine** through a "Switch player" entry.
+- **Attempts.** Unlimited per day; the best one counts. A one-attempt rule
+  could be dodged with a second name. This was my call, stated to the author.
+- **Boards.** One per day, plus an all-time board of best daily scores.
