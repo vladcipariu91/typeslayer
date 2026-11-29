@@ -26,11 +26,12 @@ Read this and DECISIONS.md first when resuming.
   hand: start, type, pause, quit, Ctrl+C, game over, tiny window, and a panic
   inside the TUI all leave the terminal restored.
 
+- [x] Step 6: balance pass with `--simulate`. Boss retuned; table and
+  reasoning in DECISIONS.md; regression test `balance_targets_hold`.
+
 ## Next
 
-- [ ] Step 6: balance pass with the headless simulation.
 - [ ] Step 7: README.
 
 ## Known issues
 
-- Balance is untuned: a 60 WPM bot currently wins every run (step 6).

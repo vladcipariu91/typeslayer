@@ -151,3 +151,50 @@ fn garbage_input_never_panics_or_breaks_invariants() {
         }
     }
 }
+
+/// The balance target from the brief: a 60 WPM, 95% accurate player should
+/// usually last three to five minutes. Bounds are loose on purpose; the exact
+/// figures are in DECISIONS.md. Runs are seeded, so this cannot flake.
+#[test]
+fn balance_targets_hold() {
+    let bank = bank();
+    let batch = |wpm: f32, accuracy: f32| -> Vec<_> {
+        (100..160u64)
+            .map(|seed| simulate(&bank, seed, BotProfile::new(wpm, accuracy), LIMIT))
+            .collect()
+    };
+    let share = |runs: &[typeslayer_core::sim::RunReport],
+                 pred: &dyn Fn(&typeslayer_core::sim::RunReport) -> bool| {
+        runs.iter().filter(|r| pred(r)).count() as f32 / runs.len() as f32
+    };
+    let won = |r: &typeslayer_core::sim::RunReport| r.outcome == Phase::Won;
+
+    let average = batch(60.0, 0.95);
+    assert!(
+        share(&average, &|r| r.stats.elapsed >= 180.0) >= 0.9,
+        "a 60 WPM player should usually last three minutes"
+    );
+    assert!(
+        average.iter().all(|r| r.stats.elapsed <= 345.0),
+        "no run should drag on much past five minutes"
+    );
+    let wins = share(&average, &won);
+    assert!(
+        (0.2..=0.75).contains(&wins),
+        "60 WPM should win sometimes, not always: {wins}"
+    );
+
+    assert!(
+        share(&batch(90.0, 0.97), &won) >= 0.95,
+        "a fast typist should win"
+    );
+    assert_eq!(
+        share(&batch(35.0, 0.95), &won),
+        0.0,
+        "a slow typist should not"
+    );
+    assert!(
+        share(&batch(35.0, 0.95), &|r| r.stats.elapsed >= 120.0) >= 0.9,
+        "but a slow typist should still get a couple of minutes of game"
+    );
+}

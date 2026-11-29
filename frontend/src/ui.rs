@@ -823,7 +823,8 @@ mod tests {
             if a.game().wave().boss && a.game().wave().intermission.is_none() && !saw_boss {
                 let buf = render(&a, 80, 24);
                 let screen = text(&buf);
-                assert!(screen.contains("BOSS x10"), "{screen}");
+                let label = format!("BOSS x{}", typeslayer_core::balance::BOSS_WORDS);
+                assert!(screen.contains(&label), "{screen}");
                 assert!(screen.contains('╔') && screen.contains('╝'));
                 let boss_word = a.game().enemies()[0].word.clone();
                 assert!(screen.contains(&boss_word), "{screen}");

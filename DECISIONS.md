@@ -51,9 +51,9 @@ Calls made while finishing Typeslayer without asking. Newest at the bottom.
 - **Run shape.** 9 normal waves plus a boss wave. A wave spawns on a timed
   schedule (about 24 s) regardless of how fast the player kills, so a full run
   is about five minutes for anyone who survives it.
-- **Boss.** Ten hard words, knocked back a little by each one, summons a
-  minion every 4 s (at most 3 alive). If it arrives the run ends whatever the
-  player's health.
+- **Boss.** Twelve hard words, knocked back a little by each one, summons a
+  minion every 2.8 s (at most 3 alive). If it arrives the run ends whatever
+  the player's health, so the fight is a race.
 - **Healing.** +10 HP when a wave is cleared. No between-wave upgrades or
   shops: not in the brief, and they would need their own balance pass.
 - **Long frames.** `update` clamps `dt` to 0.1 s. A stalled terminal slows the
@@ -101,3 +101,36 @@ Calls made while finishing Typeslayer without asking. Newest at the bottom.
 - **No automated test launches the interactive game.** Under `cargo test` the
   binary would grab the developer's real terminal. Interactive behaviour was
   checked through a pseudo-terminal script instead (not committed).
+
+## Balance
+
+Measured with `typeslayer --simulate --runs 500 --accuracy 95` (seeds 1..501).
+The bot always targets the most urgent enemy and needs 0.25 s to find a new
+target, so a human at the same speed will do somewhat worse.
+
+| Bot WPM | Wins  | Lasts 3 min | Median run | Usually ends on |
+|--------:|------:|------------:|-----------:|-----------------|
+|      20 |    0% |          0% |       2:31 | wave 4-5        |
+|      30 |    0% |         59% |       3:02 | wave 6          |
+|      40 |    0% |         88% |       3:31 | wave 7          |
+|      50 |    0% |        100% |       4:10 | wave 8-9        |
+|      55 |    3% |        100% |       4:29 | wave 9          |
+|      60 |   45% |        100% |       5:05 | boss            |
+|      65 |   88% |        100% |       5:00 | boss (won)      |
+|      70 |   98% |        100% |       4:54 | boss (won)      |
+|      80 |  100% |        100% |       4:42 | boss (won)      |
+
+- **Reading of the target.** "A 60 WPM player with 95% accuracy should usually
+  survive 3 to 5 minutes" is taken to mean: such a player reliably reaches the
+  late game, and their run ends, one way or the other, somewhere between three
+  and a little over five minutes. All 500 runs at 60 WPM lasted between 3:40
+  and 5:23. Winning is roughly a coin flip for the bot at that speed and close
+  to certain from 70 WPM.
+- **What changed in the pass.** The waves were already in range. The boss was
+  not: nobody who reached it ever lost. It went from 10 words, an 80 s crossing
+  and a minion every 4 s to 12 words, a 28 s crossing and a minion every 2.8 s,
+  which makes it the hardest part of the run instead of a victory lap.
+- **Not changed.** Slow typists get a gentle first three minutes (30 WPM lasts
+  a median 3:02). That is deliberate: the early waves are the tutorial.
+- `balance_targets_hold` in `typeslayer-core/tests/full_run.rs` pins the broad
+  shape of this table so later tuning cannot silently break it.

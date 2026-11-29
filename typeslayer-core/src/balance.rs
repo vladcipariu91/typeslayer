@@ -37,13 +37,13 @@ pub const WAVE_BONUS: u64 = 250;
 pub const BOSS_BONUS: u64 = 5000;
 
 /// Words the boss must be hit with before it dies.
-pub const BOSS_WORDS: u32 = 10;
+pub const BOSS_WORDS: u32 = 12;
 /// Boss advance speed.
-pub const BOSS_SPEED: f32 = 1.0 / 80.0;
+pub const BOSS_SPEED: f32 = 1.0 / 28.0;
 /// Distance the boss is pushed back by each word.
-pub const BOSS_KNOCKBACK: f32 = 0.04;
+pub const BOSS_KNOCKBACK: f32 = 0.03;
 /// Seconds between boss minion spawns.
-pub const BOSS_MINION_INTERVAL: f32 = 4.0;
+pub const BOSS_MINION_INTERVAL: f32 = 2.8;
 /// The boss stops summoning while this many minions are alive.
 pub const BOSS_MAX_MINIONS: usize = 3;
 /// Minion speed relative to a late-wave Grunt.
