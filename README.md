@@ -28,7 +28,8 @@ past ten.
 ## Run
 
 You need Rust 1.88 or newer (required by ratatui 0.30 and rand 0.10) and a terminal
-of at least 60 columns by 20 rows.
+of at least 60 columns by 20 rows. The game itself needs nothing else; Node is
+only needed to work on the leaderboard server.
 
 ```bash
 cargo run --release -p frontend
@@ -46,6 +47,7 @@ cargo run --release -p frontend -- --seed 42
 | `--words <FILE>` | Use your own word list instead of the built-in one (format below). |
 | `--scores <FILE>` | Keep high scores in this file. |
 | `--no-scores` | Do not read or write a high-score file. |
+| `--offline` | Do not contact the leaderboard. |
 | `--simulate` | Play bot runs without a screen and print how long they last. Takes `--wpm`, `--accuracy` and `--runs`. |
 | `-h`, `--help` | Show help. |
 | `-V`, `--version` | Show the version. |
@@ -54,7 +56,8 @@ cargo run --release -p frontend -- --seed 42
 
 | Where | Key | Action |
 |---|---|---|
-| Title | `Enter` | Start a run |
+| Menus | `Up` / `Down` | Move |
+| Menus | `Enter` | Select |
 | Title | `Esc` | Quit |
 | Playing | `a`-`z` | Type |
 | Playing | `Backspace` | Delete the last letter |
@@ -65,6 +68,8 @@ cargo run --release -p frontend -- --seed 42
 | End screen | `Enter` | Play again |
 | End screen | `Tab` | Back to the title |
 | End screen | `Esc` | Quit |
+| Leaderboard | `Left` / `Right` | Switch between today and all time |
+| Other screens | `Esc` | Back |
 | Anywhere | `Ctrl+C` | Quit immediately |
 
 `Esc` never ends a run on the first press: from the middle of a game it takes
@@ -145,6 +150,32 @@ The ten best runs are kept in a plain text file:
 Set `TYPESLAYER_SCORES` or pass `--scores <FILE>` to put it somewhere else. If
 the file cannot be written the game says so on the end screen and carries on.
 
+## Online leaderboard
+
+The leaderboard only appears once a server has been deployed and its address
+is in `frontend/api-url.txt` (see `server/README.md`). Until then the game is
+local only and the title screen shows just Play and Quit.
+
+- **Daily run.** Everyone gets the same run each day (UTC). Your best score of
+  the day counts; try as often as you like. "Play" stays a local, unranked run
+  on a random seed.
+- **Names.** The first daily run asks for a name. Names are unique: once you
+  have one, nobody else can take it, in any capitalisation.
+- **Recovery code.** You are shown a code once. It moves your name to another
+  computer ("I already have a name"). Player, on the title screen, can issue a
+  fresh one at any time.
+- **Several players, one computer.** Player lists the names on this computer
+  and switches between them.
+- **Fairness.** The game does not send its score. It sends a recording of the
+  run, and the server replays it with its own copy of the rules. Daily runs
+  always use the built-in word list, whatever `--words` says.
+- **Where names are kept.** In `profiles.json`, next to the high-score file
+  (override with `TYPESLAYER_PROFILES`). Deleting or re-downloading the game
+  does not lose them.
+
+To try all of this without deploying anything, run the local server described
+in `server/README.md`.
+
 ## Building release binaries
 
 ```bash
@@ -174,7 +205,9 @@ a linker for that target; building on the platform itself avoids that.
 |---|---|
 | `typeslayer-core/` | The game itself. No I/O of any kind: no files, terminal or clock. Time comes in as `Game::update(dt)` and randomness from the seed given to `Game::new`, so the same crate can sit behind any frontend. |
 | `typeslayer-core/src/balance.rs` | Every tuning number. |
-| `frontend/` | The terminal frontend (ratatui + crossterm): input, drawing, the high-score file. Builds the `typeslayer` binary. |
+| `frontend/` | The terminal frontend (ratatui + crossterm): input, drawing, the high-score file, the leaderboard client. Builds the `typeslayer` binary. |
+| `typeslayer-wasm/` | The core's replay verifier packaged as WebAssembly for the server. |
+| `server/` | The leaderboard: a Firebase Cloud Function and Firestore rules. Has its own README. |
 | `DECISIONS.md` | Design calls and the balance table. |
 | `PROGRESS.md` | What is done and what is not. |
 

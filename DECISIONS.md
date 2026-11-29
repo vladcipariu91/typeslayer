@@ -246,3 +246,46 @@ new target, so a person at the same speed will do somewhat worse.
 - **Known weakness.** Runs between 40 and 60 WPM are still closer together
   (3:36 to 4:33) than above 60. Score separates them better than time does.
 - `balance_targets_hold` in `typeslayer-core/tests/full_run.rs` pins the shape.
+
+### Leaderboard: how it was built
+
+- **New dependencies**, each for one job: `ureq` (HTTPS client, rustls,
+  blocking), `serde` and `serde_json` (the server speaks JSON) in the
+  frontend. The core gained none. The server uses `firebase-functions`,
+  `firebase-admin` and, for development, `firebase-tools` and `typescript`.
+  The Rust `wasm32-unknown-unknown` target was added to the toolchain with the
+  author's permission.
+- **The verifier is the core, not a port.** `typeslayer-wasm` compiles
+  `typeslayer-core` to WebAssembly with a three-function C interface and no
+  imports. The server cannot drift from the game because it is the game.
+- **The compiled `verifier.wasm` is committed**, so deploying does not need a
+  Rust toolchain. `server/build-wasm.sh` rebuilds it; a server test fails if it
+  was built from a different rules version than the source.
+- **The server code is framework-free below `index.ts`.** `service.ts` knows
+  nothing of HTTP or Firestore, so it is tested with an in-memory store, and
+  `dev-server.ts` runs the identical handlers locally. One storage contract
+  test runs against both the in-memory store and the Firestore emulator.
+- **Recovery codes and keys are stored only as SHA-256 hashes.** Both are long
+  random values, so a plain hash is enough; a database leak reveals neither.
+- **Recovery failures all look the same** (wrong code, unknown name), so the
+  endpoint cannot be used to find out which names exist.
+- **Up to 10 computers per name.** Signing in on an eleventh signs out the
+  oldest.
+- **Limits per day:** 5 new names and 10 recovery attempts per address, 300
+  submissions per player. Addresses are stored only as keyed hashes.
+- **Yesterday's run is accepted until the end of today (UTC)**, so a run that
+  crosses midnight still counts for the day it was started.
+- **Requests run on background threads**, one per request, replies collected
+  each frame. A slow network never freezes the screen. In tests the same code
+  runs requests inline so replies are deterministic.
+- **The leaderboard address is compiled in** from `frontend/api-url.txt`, empty
+  until a server exists. `TYPESLAYER_API` overrides it at run time, which is
+  how a development build reaches a local server.
+- **Enter on the end screen repeats the same kind of run:** daily after a
+  daily, local after a local.
+- **A failed submission is retried three times, then dropped.** It is not
+  saved to disk for a later launch. Known gap.
+- **No replay-generating tool ships in the game.** `bot_replay` is a cargo
+  example in `typeslayer-wasm`, used only by the server tests; a shipped one
+  would be a ready-made cheat.
+- **Not built:** prebuilt downloads per operating system for itch.io.

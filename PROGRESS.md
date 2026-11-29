@@ -20,12 +20,18 @@ warnings` and `cargo test --workspace` all pass.
 
 - [x] Core: fixed 60 Hz tick, input recording, `replay::verify`.
 - [x] `typeslayer-wasm`: the verifier as a WebAssembly module.
-- [ ] Firebase Cloud Functions: register / recover name, daily seed, submit,
-  top scores. Firestore rules.
-- [ ] Game: HTTP client, local profiles, daily run mode.
-- [ ] Game: name entry, switch player and leaderboard screens.
-- [ ] End-to-end test against a local server.
-- [ ] Firebase setup guide for the author (create project, paid plan, deploy).
+- [x] Server (`server/`): register / recover names, daily seed, submit, top
+  scores, Firestore storage and rules. 35 tests, plus 10 against the Firestore
+  emulator.
+- [x] Game: HTTP client, local profiles, daily run, submission with retries.
+- [x] Game: menu, name entry, recovery, players and leaderboard screens.
+- [x] End to end: the real binary against `npm run dev`, driven through a
+  pseudo-terminal (register, play the daily run, submit, appear on the board,
+  second launch remembers the name, `--offline` hides it all).
+- [ ] **Not deployed.** There is no Firebase project yet. Creating one,
+  switching it to the paid plan, signing in and deploying need the author's
+  Google account: steps in `server/README.md`. Until the address is in
+  `frontend/api-url.txt` the game is local only.
 
 ## Done
 
@@ -58,6 +64,12 @@ Finish the leaderboard list above. Ideas deliberately left out so far:
 - Prebuilt downloads per operating system for itch.io.
 
 ## Known issues and unverified points
+
+- The server has never run on real Firebase, only locally and against the
+  Firestore emulator. The first real deployment may turn up configuration
+  details (region, permissions, cold-start time) that the emulator does not.
+- A submission that fails three times is dropped, not kept for later.
+- The leaderboard screens have been checked as rendered text, not by eye.
 
 - Not played by a human. Feel, readability at speed, and whether the colours
   work on a light terminal theme have only been judged from rendered frames
