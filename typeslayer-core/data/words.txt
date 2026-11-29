@@ -1,0 +1,171 @@
+# Typeslayer built-in word list.
+# Format: a [easy], [medium] or [hard] header starts a tier; words are
+# separated by whitespace; '#' starts a comment. Letters a-z only.
+# Tiers here are grouped by length: easy 3-4, medium 5-7, hard 8+.
+
+[easy]
+able ace acid act add age aged aid aim air also ant ape arc arch area arm
+army art ash atom aunt axe axis baby back bad bag bake bald ball ban band
+bank bar barn base bat bath bay beam bean bear beat bed bee beef bell belt
+bend bet bid big bike bin bird bit bite blow blue boat body bold bolt bomb
+bone book boot born boss bow bowl box boy bud bug bulk burn bus bush busy cab
+cage cake calm camp can cap car card care cart case cash cast cat cave cell
+chef chin chip city clap claw clay clip club coal coat cod code cog coin cold
+comb cone cook cool cope cord core cork corn cost cot cow crab crew crop crow
+cry cub cube cup curl cut dam dare dark dart dash data dawn day deal dear
+deck deep deer den desk dew dial dice diet dig dim dip dirt dish dive dock
+dog doll dome door dose dot down drag draw drip drop drum dry dub duck due
+dull dune dusk dust duty dye each ear earn east easy eat echo edge eel egg
+elf elm else end envy epic era even exit eye face fact fade fail fair fall
+fame fan far farm fast fat fate fax fear fed fee feed feel fern fig file fill
+film fin find fine fir fire firm fish fist fit fix flag flat flaw flea flip
+flow fly foam foe fog fold folk food fool foot fork form fort foul four fox
+free frog fuel full fun fund fur fuse gain game gap gas gate gear gem gift
+girl give glad glow glue goal goat gold golf good gown grab gray grid grim
+grin grip grow gulf gum gust gut gym hail hair half hall halt ham hand hang
+hard harm harp hat haul hawk hay haze head heal heap hear heat heel heir helm
+help hen herb herd hero hex hid hide high hike hill hint hip hit hive hog
+hold hole home hood hook hop hope horn host hot hour hub hue hug huge hull
+hunt hurt hut ice icon idea idle inch ink inn ion iron isle item ivy jab jade
+jail jam jar jaw jazz jeep jet jig job jog join joke joy jug jump jury just
+keen keep keg kelp key kick kid kin kind king kit kite knee knit knob knot
+know lab lace lack lad lady lake lamb lamp land lane lap last late lava law
+lawn lay lazy lead leaf leak lean leap left leg lend lens lid life lift like
+limb lime line link lion lip list live load loaf loan lock loft log logo lone
+long look loop lord lose loss lot loud love low luck lump lung lure lush mad
+map mat mix mob mop mud mug nap net nod nut oak oar oat odd oil old orb ore
+owl own pad pan paw pea peg pen pet pie pig pin pit pod pop pot pub pun pup
+rag ram rat raw ray red rib rid rim rip rob rod rot row rub rug run rye sad
+sap saw sea set sew shy sip sir sit six ski sky sly sob sod son soy spa spy
+sum sun tab tag tan tap tar tax tea ten tie tin tip toe ton top toy tub tug
+two urn use van vat vet vow wag war wax web wed wet wig win wit woe wok yak
+yam yap yes yet zap zen zip zoo
+
+[medium]
+abide about above absorb accept access across action active actor actual
+acute adapt admit adopt adult advice afford after agenda agent agree ahead
+alarm album alert alien align alive alley allow almost alone alter always
+amber amount amuse anchor angel anger angle animal ankle annual answer anyone
+appeal appear apple apply apron arena argue armor aroma around arrive arrow
+artist aside aspect asset assign assist assume atlas attack attend attic
+audio august author autumn avenue avoid awake award aware backup badge baker
+ballot bamboo banana banner barrel basic basin basket batch battle beach
+beacon beard beast beauty become before began begin behalf behind being
+belief belong below bench berry beside better beyond birth bishop bitter
+black blade blame blank blanket blast blaze bleak blend bless blind blink
+block bloom blossom board boast bonus boost booth bottle bottom bounce brain
+brake branch brand brave bread break breath breeze brick bride bridge brief
+bright bring brisk broad broken bronze broom brown brush bubble bucket budget
+buffet build bullet bunch bundle burden bureau burst butter button cabin
+cabinet cable caliber camel camera campus canal cancel candle candy canoe
+canvas canyon captain capture carbon career cargo carpet carrot carry carve
+castle casual catch cattle caught cause ceiling cement center century chain
+chair chalk chamber champ chance change channel chant chaos chapter charge
+charm chart chase cheap check cheek cheer cheese cherry chess chest chicken
+chief child chill choice choir chord chosen circle circus citizen civic claim
+clash class classic clean clear clerk click client cliff climate climb cloak
+clock close closet cloth cloud clown coach coast coffee collar colony column
+combat comedy comet coming common company compass concert copper coral corner
+cotton couch cough count county couple courage court cousin cover crack craft
+crane crash crater crawl crazy cream create credit creek crest crime crisis
+crisp cross crowd crown crude crush crystal culture curtain curve custom
+cycle cyclone daily dairy damage dance dancer danger debate debut decade
+decay decide defeat defend define degree delay delta demand dense depth
+desert design desire detail detect device diary dinner direct divide dizzy
+doctor dodge dollar domain donkey double doubt dough draft dragon drain drama
+drawer dream dress drift drill drink drive driven drown during eager eagle
+early earth easily eating editor educate effect effort eight elbow elder
+elect eleven elite emerge empire empty enable ending enemy energy engine
+enjoy enough ensure enter entire entry equal error escape essay estate event
+evolve exact exceed except excuse exile exist expand expect expert export
+extend extra fable fabric factor faint fairy faith falcon false family famous
+fancy farmer fatal father fault feast fellow fence ferry fever fiber fiction
+field fiery fight figure filter final finger finish flame flash flavor fleet
+flesh flight float flock flood floor flour flower fluid flute flying focus
+follow force forest forge forget formal forth forum fossil foster found frame
+fresh front frost frozen fruit future galaxy garage garden garlic gather
+gentle giant giving glance glare glass gleam global globe gloom glory glove
+golden govern grace grade grain grand grant grape graph grasp grass grave
+great greed green greet grief grill grind groan ground group grove growth
+guard guess guest guide guild guitar habit hammer handle happen happy harbor
+harsh haste haunt hazard health heart heaven heavy hedge height helmet hidden
+hollow honest honey honor horror horse hotel house human humor hunger hunter
+hurry ideal image impact import income index indoor infant inform injury
+inner input insect inside invent irony island ivory jacket jaguar jelly jewel
+joint judge juice jungle junior kernel kitten knife knock label labor ladder
+large laser laugh launch lawyer layer leader league learn legend lemon length
+lesson letter level lever light limit linen liquid listen little lively
+lizard locker logic lonely loose lovely lucky lunar lunch luxury magic major
+maker maple march match mayor medal mercy merge merit metal meter might minor
+model money month moral motor mount mouse mouth movie music naive nerve never
+night noble noise north novel nurse ocean offer olive onion opera orbit order
+organ other outer owner paint panel panic paper party pasta patch pause peace
+pearl pedal penny phase phone photo piano piece pilot pitch pixel pizza place
+plain plane plant plate plaza point polar pouch pound power press price pride
+prime print prize proof proud pulse punch pupil queen quest quick quiet quilt
+quote radar radio raise rally ranch range rapid raven reach react ready realm
+rebel reign relax relay reply rider ridge rifle right rigid risky rival river
+roast robin robot rocky rough round route royal rugby ruler rural
+
+[hard]
+absolute abstract academic accident accurate activist adaptation addition
+adequate adjacent adventure advocate afterwards aircraft alphabet although
+altitude aluminum ambition analysis ancestor announce anything anywhere
+apparent appetite approach approval argument artistic assembly athletic
+atmosphere attitude audience avalanche bachelor backbone background backward
+bacteria balanced barbecue basketball bathroom becoming behavior birthday
+blackboard blizzard boulevard boundary breaking brilliance building business
+butterfly calculator calendar campaign capacity cardinal catalogue catalyst
+category cautious celebrate ceremony chairman challenge champion character
+chemical children chimpanzee chocolate circular civilian classroom clinical
+clothing collapse collection colonial colorful commerce commercial committee
+community companion complain complete complexity compound computer conclude
+conclusion concrete condition conference confidence confident conflict
+confused congress connection conscience conscious consider consistent
+conspiracy constant constitute consumer container continue contract contrast
+contribute convention conversion conviction convince cornfield corridor
+coverage creation creative creature criminal critical crocodile crossing
+cultural currency customer dangerous darkness database daughter deadline
+december decision decoration decrease defender definite definition delicate
+delicious delivery democracy democratic departure dependence dependent
+describe designer detailed detective determined dialogue diameter difference
+different dinosaur diplomat direction director disaster discipline disclosure
+discover discovery discussion disorder distance distinct district dividend
+doctrine document domestic dominant doorstep dramatic duration dynamics
+earnings earthquake economic education effective election electric elementary
+elephant elevator eligible emergency emphasis employee encounter engineer
+enormous enterprise entirely entrance envelope equation equipment essential
+estimate evaluate evaluation eventual everybody everyday everything evidence
+excellent exchange excitement exciting exercise exhibition existence
+expensive experience experiment explicit explorer explosion exposure
+expression extended external extremely facility familiar fantastic favorite
+fellowship festival fighting fireplace firewall flexible football forecast
+foundation fountain fraction fragment framework friction friendship frontier
+function furniture gasoline generally generate generation generous gentleman
+geography glorious goodness government graduate graphics grateful guardian
+guidance handsome happiness hardware headline helicopter heritage highland
+historic historical hospital humanity humorous hurricane hydrogen identical
+identity ignorant illusion immediate imperial important impossible impressive
+incident incorrect increase incredible indicate individual industrial
+industry inevitable infinite influence informal ingenious inherent innocent
+inspection instance instrument insurance intention interval interview
+intimate invasion investment investor invisible involved isolated journalist
+judgment keyboard kindness knockout knowledge labyrinth landmark landscape
+language laughter leadership learning lifetime lighting lightning likewise
+limestone literary literature location machinery magazine magnetic maintain
+majority management marathon marketing material maximize meantime mechanic
+mechanical mechanism medicine membership memorial merchant midnight military
+minimize minister minority mobility moderate momentum monument moreover
+mortgage motivation mountain movement multiple mushroom musician national
+necessary negative neighbor networking nightmare notebook nuisance numerous
+obsession occupation opposition orchestra particular passenger permanent
+permission philosophy playground political population possession preference
+president principle production profession professor protection publisher
+reasonable recognize reference reflection regulation represent reputation
+resistance resolution restaurant revolution satellite scientist secretary
+selection sensitive skateboard something statement strategic strawberry
+structural structure substance successful sufficient suggestion technique
+technology telephone television temporary territory testimony themselves
+throughout tournament tradition treatment ultimately understand undertake
+universal university vegetable vocabulary vulnerable watermelon wilderness
+wonderful yesterday

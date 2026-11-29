@@ -2,6 +2,9 @@
 name = "typeslayer-core"
 version = "0.1.0"
 edition = "2024"
+description = "Platform-independent game logic for Typeslayer. No I/O."
 
 [dependencies]
-rand = "0.10.2"
+# No default features: no OS entropy, no thread RNG. Every random number comes
+# from a seed the caller passes in, so the core stays portable and reproducible.
+rand = { version = "0.10.2", default-features = false }
