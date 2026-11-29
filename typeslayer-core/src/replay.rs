@@ -79,13 +79,11 @@ impl fmt::Display for ReplayError {
 
 impl std::error::Error for ReplayError {}
 
-/// The result of playing a replay back.
+/// The result of playing a replay back: a finished run and what it earned.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Verified {
-    /// `Won` or `Lost`; never `Playing`.
-    pub outcome: Phase,
-    /// The wave the run ended on.
-    pub wave: u32,
+    /// The level the run ended on.
+    pub level: u32,
     pub stats: Stats,
 }
 
@@ -268,8 +266,7 @@ pub fn verify(bank: &WordBank, replay: &Replay) -> Result<Verified, ReplayError>
         return Err(ReplayError::Implausible { wpm: stats.wpm() });
     }
     Ok(Verified {
-        outcome: game.phase(),
-        wave: game.wave().number,
+        level: game.level(),
         stats,
     })
 }
@@ -304,16 +301,15 @@ mod tests {
     }
 
     #[test]
-    fn a_win_and_a_loss_replay_to_the_same_result() {
+    fn long_and_short_runs_replay_to_the_same_result() {
         let bank = bank();
-        for (seed, wpm, expected) in [(3, 110.0, Phase::Won), (4, 25.0, Phase::Lost)] {
+        for (seed, wpm) in [(3, 110.0), (4, 25.0)] {
             let game = play(seed, wpm, 0.95);
-            assert_eq!(game.phase(), expected);
             let verified = verify(&bank, &replay_of(&game)).expect("valid replay");
-            assert_eq!(verified.outcome, expected);
-            assert_eq!(verified.wave, game.wave().number);
+            assert_eq!(verified.level, game.level());
             assert_eq!(verified.stats, *game.stats(), "seed {seed}");
         }
+        assert!(play(3, 110.0, 0.95).level() > play(4, 25.0, 0.95).level());
     }
 
     #[test]
@@ -322,9 +318,13 @@ mod tests {
         let replay = replay_of(&game);
         assert!(replay.inputs.iter().any(|(_, i)| *i == Input::Backspace));
         let text = replay.encode();
-        assert!(text.starts_with("TSR1:1:7:"), "{}", &text[..20]);
+        assert!(
+            text.starts_with(&format!("TSR1:{RULES_VERSION}:7:")),
+            "{}",
+            &text[..20]
+        );
         assert!(text.is_ascii());
-        assert!(text.len() < 16_000, "{} bytes", text.len());
+        assert!(text.len() < 32_000, "{} bytes", text.len());
         assert_eq!(Replay::decode(&text), Ok(replay));
     }
 
@@ -342,7 +342,7 @@ mod tests {
         }
         let verified = verify(&bank(), &replay_of(&game)).expect("valid replay");
         assert_eq!(verified.stats, *game.stats());
-        assert_eq!(verified.outcome, game.phase());
+        assert_eq!(verified.level, game.level());
     }
 
     #[test]
@@ -410,15 +410,14 @@ mod tests {
     }
 
     #[test]
-    fn editing_a_replay_changes_the_score_it_earns_not_the_rules() {
-        // Dropping the kills from a winning run does not keep the win: the
-        // server recomputes everything, so the edited run simply loses.
+    fn an_edited_replay_cannot_keep_a_score_it_did_not_earn() {
+        // Cut most of the typing out of a long run but claim it lasted as
+        // long. The server replays it, the player dies early, and the claimed
+        // length no longer matches.
         let bank = bank();
-        let won = play(3, 110.0, 0.95);
-        let mut edited = replay_of(&won);
+        let long_run = play(3, 110.0, 0.95);
+        let mut edited = replay_of(&long_run);
         edited.inputs.truncate(40);
-        edited.ticks = MAX_REPLAY_TICKS;
-        // Not a record the game would produce (it runs past its own end).
         assert_eq!(verify(&bank, &edited), Err(ReplayError::Inconsistent));
     }
 
@@ -439,7 +438,7 @@ mod tests {
         replay.ticks = MAX_REPLAY_TICKS + 1;
         assert_eq!(verify(&bank, &replay), Err(ReplayError::TooLong));
         assert_eq!(
-            Replay::decode(&format!("TSR1:1:1:{}:", MAX_REPLAY_TICKS + 1)),
+            Replay::decode(&format!("TSR1:2:1:{}:", MAX_REPLAY_TICKS + 1)),
             Err(ReplayError::TooLong)
         );
         let flood = format!("TSR1:1:1:10:{}", "0a".repeat(MAX_REPLAY_INPUTS + 1));

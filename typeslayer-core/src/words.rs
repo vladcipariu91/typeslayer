@@ -43,12 +43,24 @@ impl Difficulty {
     }
 }
 
-/// A validated set of words, with at least one word in every tier.
+/// A section of a word list: one of the enemy tiers, or the medical words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Tier(Difficulty),
+    Medical,
+}
+
+/// Name of the header that starts the medical words.
+const MEDICAL: &str = "medical";
+
+/// A validated set of words, with at least one word in every tier and at
+/// least one medical word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WordBank {
     easy: Vec<String>,
     medium: Vec<String>,
     hard: Vec<String>,
+    medical: Vec<String>,
 }
 
 impl WordBank {
@@ -62,19 +74,43 @@ impl WordBank {
 
     /// Parses a word list.
     ///
-    /// Format: a `[easy]`, `[medium]` or `[hard]` header starts a tier, words
-    /// are separated by whitespace, and `#` starts a comment that runs to the
-    /// end of the line. Words are lower-cased; only a-z is allowed. Every tier
-    /// must end up with at least one word and no word may repeat.
+    /// Format: a `[easy]`, `[medium]`, `[hard]` or `[medical]` header starts
+    /// a section, words are separated by whitespace, and `#` starts a comment
+    /// that runs to the end of the line. Words are lower-cased; only a-z is
+    /// allowed. Every enemy tier must end up with at least one word and no
+    /// word may repeat anywhere in the file.
+    ///
+    /// `[medical]` is optional: a list without it gets the built-in medical
+    /// words, minus any it already uses for enemies.
     pub fn parse(text: &str) -> Result<Self, WordListError> {
+        let mut bank = Self::parse_sections(text)?;
+        if bank.medical.is_empty() {
+            let defaults = Self::parse_sections(BUILTIN_WORDS)?.medical;
+            bank.medical = defaults
+                .into_iter()
+                .filter(|word| {
+                    !Difficulty::ALL
+                        .iter()
+                        .any(|tier| bank.words(*tier).contains(word))
+                })
+                .collect();
+        }
+        if bank.medical.is_empty() {
+            return Err(WordListError::NoMedicalWords);
+        }
+        Ok(bank)
+    }
+
+    fn parse_sections(text: &str) -> Result<Self, WordListError> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut bank = WordBank {
             easy: Vec::new(),
             medium: Vec::new(),
             hard: Vec::new(),
+            medical: Vec::new(),
         };
         let mut seen: HashMap<String, usize> = HashMap::new();
-        let mut current: Option<Difficulty> = None;
+        let mut current: Option<Section> = None;
 
         for (index, raw) in text.lines().enumerate() {
             let line = index + 1;
@@ -90,7 +126,7 @@ impl WordBank {
 
             for token in content.split_whitespace() {
                 let word = validate_word(token, line)?;
-                let Some(tier) = current else {
+                let Some(section) = current else {
                     return Err(WordListError::WordOutsideSection { line, word });
                 };
                 if let Some(&first_line) = seen.get(&word) {
@@ -101,7 +137,10 @@ impl WordBank {
                     });
                 }
                 seen.insert(word.clone(), line);
-                bank.tier_mut(tier).push(word);
+                match section {
+                    Section::Tier(tier) => bank.tier_mut(tier).push(word),
+                    Section::Medical => bank.medical.push(word),
+                }
             }
         }
 
@@ -122,9 +161,14 @@ impl WordBank {
         }
     }
 
-    /// Total number of words across all tiers.
+    /// The words Medics carry. Never empty.
+    pub fn medical(&self) -> &[String] {
+        &self.medical
+    }
+
+    /// Total number of words, enemy tiers and medical together.
     pub fn len(&self) -> usize {
-        self.easy.len() + self.medium.len() + self.hard.len()
+        self.easy.len() + self.medium.len() + self.hard.len() + self.medical.len()
     }
 
     /// Always `false`: a bank cannot be built without words.
@@ -141,7 +185,7 @@ impl WordBank {
     }
 }
 
-fn parse_header(content: &str, line: usize) -> Result<Difficulty, WordListError> {
+fn parse_header(content: &str, line: usize) -> Result<Section, WordListError> {
     let malformed = || WordListError::MalformedHeader {
         line,
         text: content.to_string(),
@@ -154,10 +198,15 @@ fn parse_header(content: &str, line: usize) -> Result<Difficulty, WordListError>
     if inner.is_empty() || inner.contains(['[', ']']) || inner.contains(char::is_whitespace) {
         return Err(malformed());
     }
-    Difficulty::from_name(inner).ok_or_else(|| WordListError::UnknownSection {
-        line,
-        name: inner.to_string(),
-    })
+    if inner.eq_ignore_ascii_case(MEDICAL) {
+        return Ok(Section::Medical);
+    }
+    Difficulty::from_name(inner)
+        .map(Section::Tier)
+        .ok_or_else(|| WordListError::UnknownSection {
+            line,
+            name: inner.to_string(),
+        })
 }
 
 fn validate_word(token: &str, line: usize) -> Result<String, WordListError> {
@@ -215,7 +264,50 @@ mod tests {
         assert_eq!(bank.words(Difficulty::Easy), ["cat", "dog", "owl"]);
         assert_eq!(bank.words(Difficulty::Medium), ["house"]);
         assert_eq!(bank.words(Difficulty::Hard), ["labyrinth"]);
+        // No [medical] section: the built-in medical words are used.
+        let builtin = WordBank::builtin().expect("built-in word list");
+        assert_eq!(bank.medical(), builtin.medical());
+        assert_eq!(bank.len(), 5 + builtin.medical().len());
+    }
+
+    #[test]
+    fn builtin_medical_words_are_separate_from_enemy_words() {
+        let bank = WordBank::builtin().expect("built-in word list");
+        assert!(bank.medical().len() >= 40, "{}", bank.medical().len());
+        for word in ["bandage", "medic", "doctor"] {
+            assert!(bank.medical().iter().any(|w| w == word), "{word}");
+            for tier in Difficulty::ALL {
+                assert!(!bank.words(tier).iter().any(|w| w == word), "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_medical_section_replaces_the_built_in_one() {
+        let text = "[easy]\ncat\n[medium]\nhouse\n[hard]\nlabyrinth\n[Medical]\nherb potion\n";
+        let bank = WordBank::parse(text).expect("valid list");
+        assert_eq!(bank.medical(), ["herb", "potion"]);
         assert_eq!(bank.len(), 5);
+
+        let clash = "[easy]\ncat\n[medium]\nhouse\n[hard]\nlabyrinth\n[medical]\ncat\n";
+        assert!(matches!(
+            WordBank::parse(clash).unwrap_err(),
+            WordListError::DuplicateWord {
+                line: 8,
+                first_line: 2,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn default_medical_words_never_duplicate_custom_enemy_words() {
+        let text = "[easy]\nheal\n[medium]\ndoctor\n[hard]\nambulance\n";
+        let bank = WordBank::parse(text).expect("valid list");
+        for taken in ["heal", "doctor", "ambulance"] {
+            assert!(!bank.medical().iter().any(|w| w == taken), "{taken}");
+        }
+        assert!(bank.medical().iter().any(|w| w == "bandage"));
     }
 
     #[test]

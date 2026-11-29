@@ -9,22 +9,24 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use typeslayer_core::{Game, Phase};
+use typeslayer_core::Game;
 
 /// How many entries the table keeps.
 pub const MAX_ENTRIES: usize = 10;
 
-const HEADER: &str = "# Typeslayer high scores: score wave wpm accuracy% result seed";
+const HEADER: &str = "# Typeslayer high scores: score level wpm accuracy% seconds seed";
 
 /// One finished run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScoreEntry {
     pub score: u64,
-    pub wave: u32,
+    /// The level the run ended on.
+    pub level: u32,
     pub wpm: u32,
     /// Percent, 0 to 100.
     pub accuracy: u32,
-    pub won: bool,
+    /// How long the run lasted. 0 for entries written before this was kept.
+    pub seconds: u32,
     pub seed: u64,
 }
 
@@ -34,10 +36,10 @@ impl ScoreEntry {
         let stats = game.stats();
         Self {
             score: stats.score,
-            wave: game.wave().number,
+            level: game.level(),
             wpm: stats.wpm().round().clamp(0.0, 9999.0) as u32,
             accuracy: (stats.accuracy() * 100.0).round().clamp(0.0, 100.0) as u32,
-            won: game.phase() == Phase::Won,
+            seconds: stats.elapsed.clamp(0.0, 4.0e9) as u32,
             seed: game.seed(),
         }
     }
@@ -45,12 +47,7 @@ impl ScoreEntry {
     fn to_line(self) -> String {
         format!(
             "{} {} {} {} {} {}",
-            self.score,
-            self.wave,
-            self.wpm,
-            self.accuracy,
-            if self.won { "won" } else { "lost" },
-            self.seed
+            self.score, self.level, self.wpm, self.accuracy, self.seconds, self.seed
         )
     }
 
@@ -58,13 +55,14 @@ impl ScoreEntry {
         let mut fields = line.split_whitespace();
         let entry = Self {
             score: fields.next()?.parse().ok()?,
-            wave: fields.next()?.parse().ok()?,
+            level: fields.next()?.parse().ok()?,
             wpm: fields.next()?.parse().ok()?,
             accuracy: fields.next()?.parse::<u32>().ok().filter(|a| *a <= 100)?,
-            won: match fields.next()? {
-                "won" => true,
-                "lost" => false,
-                _ => return None,
+            seconds: match fields.next()? {
+                // Files from before the game became endless recorded
+                // "won" or "lost" here. Keep those runs; their length is unknown.
+                "won" | "lost" => 0,
+                seconds => seconds.parse().ok()?,
             },
             seed: fields.next()?.parse().ok()?,
         };
@@ -238,10 +236,10 @@ mod tests {
     fn entry(score: u64) -> ScoreEntry {
         ScoreEntry {
             score,
-            wave: 3,
+            level: 3,
             wpm: 55,
             accuracy: 97,
-            won: false,
+            seconds: 95,
             seed: 9,
         }
     }
@@ -251,8 +249,8 @@ mod tests {
         let mut board = ScoreBoard::default();
         board.insert(entry(100));
         board.insert(ScoreEntry {
-            won: true,
-            wave: 10,
+            seconds: u32::MAX,
+            level: 10,
             seed: u64::MAX,
             ..entry(u64::MAX)
         });
@@ -293,9 +291,10 @@ mod tests {
     #[test]
     fn damaged_files_lose_only_the_damaged_lines() {
         let text = "\u{0}\u{1}garbage\n\
-                    100 3 55 97 lost 9\n\
+                    100 3 55 97 88 9\n\
                     not a number 3 55 97 lost 9\n\
                     200 3 55 97 maybe 9\n\
+                    250 3 55 97 -4 9\n\
                     300 3 55 250 won 9\n\
                     400 3 55 97 won 9 extra\n\
                     -5 3 55 97 won 9\n\
@@ -305,6 +304,9 @@ mod tests {
         let board = ScoreBoard::parse(text);
         let scores: Vec<u64> = board.entries().iter().map(|e| e.score).collect();
         assert_eq!(scores, [600, 100]);
+        // The 600 line is in the old format: kept, with an unknown length.
+        assert_eq!(board.entries()[0].seconds, 0);
+        assert_eq!(board.entries()[1].seconds, 88);
         assert_eq!(ScoreBoard::parse(""), ScoreBoard::default());
     }
 

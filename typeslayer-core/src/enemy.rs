@@ -22,9 +22,12 @@ pub enum EnemyKind {
     Splitter,
     /// Fast fragment left behind by a Splitter.
     Shard,
-    /// Takes many words to kill, summons minions, and ends the run if it
-    /// arrives.
+    /// Takes many words to kill, summons minions, and takes a large share of
+    /// the player's health if it arrives.
     Boss,
+    /// Not an enemy: carries a medical word. Typing it restores health; if it
+    /// reaches the bottom it simply leaves.
+    Medic,
 }
 
 /// Length of one Lurker creep-and-lunge cycle, in seconds.
@@ -36,7 +39,7 @@ const LURKER_LUNGE_FACTOR: f32 = 2.6;
 
 impl EnemyKind {
     /// Every kind, for iteration in frontends and tests.
-    pub const ALL: [EnemyKind; 7] = [
+    pub const ALL: [EnemyKind; 8] = [
         EnemyKind::Grunt,
         EnemyKind::Runner,
         EnemyKind::Brute,
@@ -44,6 +47,7 @@ impl EnemyKind {
         EnemyKind::Splitter,
         EnemyKind::Shard,
         EnemyKind::Boss,
+        EnemyKind::Medic,
     ];
 
     /// Display name.
@@ -56,10 +60,17 @@ impl EnemyKind {
             EnemyKind::Splitter => "Splitter",
             EnemyKind::Shard => "Shard",
             EnemyKind::Boss => "Boss",
+            EnemyKind::Medic => "Medic",
         }
     }
 
-    /// Damage dealt on arrival. The boss is lethal regardless of this value.
+    /// Whether this is something to fight, as opposed to a pickup.
+    pub fn is_hostile(self) -> bool {
+        self != EnemyKind::Medic
+    }
+
+    /// Damage dealt on arrival. A boss ignores this and takes a fraction of
+    /// maximum health instead; a Medic deals none.
     pub fn damage(self) -> i32 {
         match self {
             EnemyKind::Grunt => 10,
@@ -68,7 +79,8 @@ impl EnemyKind {
             EnemyKind::Lurker => 12,
             EnemyKind::Splitter => 12,
             EnemyKind::Shard => 5,
-            EnemyKind::Boss => 100,
+            EnemyKind::Boss => 50,
+            EnemyKind::Medic => 0,
         }
     }
 
@@ -82,6 +94,7 @@ impl EnemyKind {
             EnemyKind::Splitter => 12,
             EnemyKind::Shard => 8,
             EnemyKind::Boss => 20,
+            EnemyKind::Medic => 6,
         }
     }
 
@@ -94,6 +107,7 @@ impl EnemyKind {
             EnemyKind::Brute => 0.6,
             EnemyKind::Splitter => 0.8,
             EnemyKind::Shard => 1.3,
+            EnemyKind::Medic => 1.2,
             EnemyKind::Lurker => {
                 if age.rem_euclid(LURKER_CYCLE) < LURKER_CREEP {
                     LURKER_CREEP_FACTOR
@@ -117,10 +131,11 @@ impl EnemyKind {
     }
 
     /// The word tier this kind always uses, if it has a fixed one. Grunts
-    /// have none: their words get harder as the run goes on.
+    /// have none (their words get harder as the run goes on) and Medics draw
+    /// from the medical words instead.
     pub(crate) fn fixed_tier(self) -> Option<Difficulty> {
         match self {
-            EnemyKind::Grunt => None,
+            EnemyKind::Grunt | EnemyKind::Medic => None,
             EnemyKind::Runner | EnemyKind::Shard => Some(Difficulty::Easy),
             EnemyKind::Lurker | EnemyKind::Splitter => Some(Difficulty::Medium),
             EnemyKind::Brute | EnemyKind::Boss => Some(Difficulty::Hard),
@@ -144,7 +159,11 @@ pub struct Enemy {
     pub words_left: u32,
     pub(crate) speed: f32,
     pub(crate) age: f32,
+    /// Bosses only: which boss of the run this is (1-based), else 0.
+    pub(crate) boss_number: u32,
+    /// Bosses only: seconds until the next minion, and between minions.
     pub(crate) minion_timer: f32,
+    pub(crate) minion_interval: f32,
 }
 
 impl Enemy {

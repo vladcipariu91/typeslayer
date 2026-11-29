@@ -1,54 +1,42 @@
 //! Headless whole-run tests through the public API only.
 
-use typeslayer_core::balance::{PLAYER_MAX_HP, TOTAL_WAVES};
-use typeslayer_core::sim::{BotProfile, simulate};
+use typeslayer_core::balance::PLAYER_MAX_HP;
+use typeslayer_core::sim::{BotProfile, RunReport, simulate};
 use typeslayer_core::{Game, GameEvent, Input, Phase, WordBank, seeded_rng};
 
 use rand::RngExt;
 
-const LIMIT: f32 = 1200.0;
+const LIMIT: f32 = 1700.0;
 
 fn bank() -> WordBank {
     WordBank::builtin().expect("built-in word list")
 }
 
 #[test]
-fn a_fast_accurate_typist_wins_a_full_seeded_run() {
+fn every_run_ends_and_better_typing_lasts_longer() {
     let bank = bank();
     for seed in [1, 2, 3, 0xdead_beef] {
-        let report = simulate(&bank, seed, BotProfile::new(140.0, 1.0), LIMIT);
-        assert_eq!(report.outcome, Phase::Won, "seed {seed}: {report:?}");
-        assert_eq!(report.wave, TOTAL_WAVES);
-        assert_eq!(report.stats.waves_cleared, TOTAL_WAVES);
-        assert!(report.hp > 0);
-        assert!(report.stats.kills > 100, "{report:?}");
-        assert!(report.stats.score > 10_000, "{report:?}");
-        assert_eq!(report.stats.accuracy(), 1.0);
-        assert!(report.stats.max_combo >= 20);
-        // "A full run of about five minutes."
-        assert!(
-            (240.0..=360.0).contains(&report.stats.elapsed),
-            "seed {seed}: run took {:.0}s",
-            report.stats.elapsed
-        );
+        let slow = simulate(&bank, seed, BotProfile::new(15.0, 0.9), LIMIT);
+        let average = simulate(&bank, seed, BotProfile::new(60.0, 0.95), LIMIT);
+        let fast = simulate(&bank, seed, BotProfile::new(130.0, 0.98), LIMIT);
+        for report in [&slow, &average, &fast] {
+            assert_eq!(report.outcome, Phase::Lost, "seed {seed}: {report:?}");
+            assert_eq!(report.hp, 0);
+            assert!(report.stats.damage_taken >= PLAYER_MAX_HP);
+        }
+        assert!(slow.stats.elapsed < average.stats.elapsed, "seed {seed}");
+        assert!(average.stats.elapsed < fast.stats.elapsed, "seed {seed}");
+        assert!(slow.stats.score < average.stats.score);
+        assert!(average.stats.score < fast.stats.score);
+        assert!(slow.level < fast.level);
+        assert!(fast.stats.bosses_killed >= 1, "seed {seed}: {fast:?}");
+        assert!(fast.stats.max_combo >= 20);
+        assert!(fast.stats.healed > 0, "the bot should use Medics");
     }
 }
 
 #[test]
-fn a_slow_typist_loses_a_full_seeded_run() {
-    let bank = bank();
-    for seed in [1, 2, 3] {
-        let report = simulate(&bank, seed, BotProfile::new(12.0, 0.9), LIMIT);
-        assert_eq!(report.outcome, Phase::Lost, "seed {seed}: {report:?}");
-        assert_eq!(report.hp, 0);
-        assert!(report.wave < TOTAL_WAVES);
-        assert!(report.stats.damage_taken >= PLAYER_MAX_HP);
-        assert!(report.stats.accuracy() < 1.0);
-    }
-}
-
-#[test]
-fn doing_nothing_loses() {
+fn doing_nothing_loses_quickly() {
     let mut game = Game::new(bank(), 11);
     let mut events = Vec::new();
     while game.phase() == Phase::Playing && game.stats().elapsed < LIMIT {
@@ -58,6 +46,7 @@ fn doing_nothing_loses() {
     assert_eq!(game.phase(), Phase::Lost);
     assert_eq!(game.stats().kills, 0);
     assert_eq!(game.stats().score, 0);
+    assert!(game.stats().elapsed < 120.0);
     assert_eq!(events.last(), Some(&GameEvent::Lost));
     let hits = events
         .iter()
@@ -134,6 +123,7 @@ fn garbage_input_never_panics_or_breaks_invariants() {
             }
             let player = game.player();
             assert!((0..=player.max_hp).contains(&player.hp));
+            assert!(player.max_hp >= PLAYER_MAX_HP);
             let typed = game.typed();
             assert!(
                 typed.is_empty() || game.enemies().iter().any(|e| e.word.starts_with(typed)),
@@ -143,6 +133,7 @@ fn garbage_input_never_panics_or_breaks_invariants() {
             assert!(stats.correct_keystrokes <= stats.keystrokes);
             assert!(stats.elapsed.is_finite() && stats.wpm().is_finite());
             assert!((0.0..=1.0).contains(&stats.accuracy()));
+            assert!(game.level() >= 1);
             for enemy in game.enemies() {
                 assert!(enemy.distance.is_finite() && (0.0..=1.0).contains(&enemy.lane));
                 assert!(!enemy.word.is_empty() && enemy.words_left >= 1);
@@ -152,49 +143,52 @@ fn garbage_input_never_panics_or_breaks_invariants() {
     }
 }
 
-/// The balance target from the brief: a 60 WPM, 95% accurate player should
-/// usually last three to five minutes. Bounds are loose on purpose; the exact
-/// figures are in DECISIONS.md. Runs are seeded, so this cannot flake.
+fn batch(bank: &WordBank, wpm: f32, accuracy: f32) -> Vec<RunReport> {
+    (100..160u64)
+        .map(|seed| simulate(bank, seed, BotProfile::new(wpm, accuracy), LIMIT))
+        .collect()
+}
+
+fn median_seconds(runs: &[RunReport]) -> f32 {
+    let mut seconds: Vec<f32> = runs.iter().map(|r| r.stats.elapsed).collect();
+    seconds.sort_by(f32::total_cmp);
+    seconds[seconds.len() / 2]
+}
+
+/// The balance target: a 60 WPM, 95% accurate player should usually last
+/// three to five minutes. Bounds are loose on purpose; the exact figures are
+/// in DECISIONS.md. Runs are seeded, so this cannot flake.
 #[test]
 fn balance_targets_hold() {
     let bank = bank();
-    let batch = |wpm: f32, accuracy: f32| -> Vec<_> {
-        (100..160u64)
-            .map(|seed| simulate(&bank, seed, BotProfile::new(wpm, accuracy), LIMIT))
-            .collect()
-    };
-    let share = |runs: &[typeslayer_core::sim::RunReport],
-                 pred: &dyn Fn(&typeslayer_core::sim::RunReport) -> bool| {
-        runs.iter().filter(|r| pred(r)).count() as f32 / runs.len() as f32
-    };
-    let won = |r: &typeslayer_core::sim::RunReport| r.outcome == Phase::Won;
-
-    let average = batch(60.0, 0.95);
+    let average = batch(&bank, 60.0, 0.95);
+    let lasting_three = average.iter().filter(|r| r.stats.elapsed >= 180.0).count();
     assert!(
-        share(&average, &|r| r.stats.elapsed >= 180.0) >= 0.9,
-        "a 60 WPM player should usually last three minutes"
+        lasting_three * 10 >= average.len() * 8,
+        "a 60 WPM player should usually last three minutes ({lasting_three}/{})",
+        average.len()
     );
+    let median = median_seconds(&average);
     assert!(
-        average.iter().all(|r| r.stats.elapsed <= 345.0),
-        "no run should drag on much past five minutes"
-    );
-    let wins = share(&average, &won);
-    assert!(
-        (0.2..=0.75).contains(&wins),
-        "60 WPM should win sometimes, not always: {wins}"
+        (180.0..=300.0).contains(&median),
+        "60 WPM median run is {median:.0}s"
     );
 
+    let slow = median_seconds(&batch(&bank, 30.0, 0.95));
+    let fast = median_seconds(&batch(&bank, 100.0, 0.97));
     assert!(
-        share(&batch(90.0, 0.97), &won) >= 0.95,
-        "a fast typist should win"
+        slow >= 75.0,
+        "a slow typist should still get some game: {slow:.0}s"
     );
-    assert_eq!(
-        share(&batch(35.0, 0.95), &won),
-        0.0,
-        "a slow typist should not"
-    );
+    assert!(slow < median && median < fast);
     assert!(
-        share(&batch(35.0, 0.95), &|r| r.stats.elapsed >= 120.0) >= 0.9,
-        "but a slow typist should still get a couple of minutes of game"
+        fast >= 360.0,
+        "a fast typist should be rewarded: {fast:.0}s"
     );
+
+    // Nobody plays forever: even an absurdly fast bot is ground down well
+    // inside the longest replay the server will accept.
+    let machine = batch(&bank, 280.0, 1.0);
+    assert!(machine.iter().all(|r| r.outcome == Phase::Lost));
+    assert!(median_seconds(&machine) < 1500.0);
 }

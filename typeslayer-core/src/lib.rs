@@ -9,14 +9,14 @@ pub mod balance;
 pub mod enemy;
 pub mod error;
 pub mod game;
+pub mod ramp;
 pub mod replay;
 pub mod sim;
-pub mod waves;
 pub mod words;
 
 pub use enemy::{Enemy, EnemyId, EnemyKind};
 pub use error::{InvalidWord, WordListError};
-pub use game::{Game, GameEvent, Input, Phase, Player, Stats, WaveInfo};
+pub use game::{Game, GameEvent, Input, Phase, Player, Progress, Stats};
 pub use replay::{Replay, ReplayError, Verified};
 pub use words::{Difficulty, WordBank};
 

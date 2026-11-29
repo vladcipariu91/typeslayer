@@ -17,12 +17,12 @@
 use std::fmt::Write;
 
 use typeslayer_core::balance::RULES_VERSION;
-use typeslayer_core::{Phase, Replay, WordBank, replay};
+use typeslayer_core::{Replay, WordBank, replay};
 
 /// Verifies a replay and describes the outcome as JSON.
 ///
-/// On success: `{"ok":true,"seed":"<decimal>","score":N,"wave":N,"won":bool,
-/// "wpm":N,"accuracy":N,"kills":N,"maxCombo":N,"ticks":N}`. The seed is a
+/// On success: `{"ok":true,"seed":"<decimal>","score":N,"level":N,"wpm":N,
+/// "accuracy":N,"kills":N,"bosses":N,"maxCombo":N,"ticks":N}`. The seed is a
 /// string because it does not fit a JavaScript number. On failure:
 /// `{"ok":false,"error":"<why>"}`.
 pub fn verify_json(replay_text: &str) -> String {
@@ -42,14 +42,14 @@ fn verify(replay_text: &str) -> Result<String, String> {
     // Writing to a String cannot fail.
     let _ = write!(
         json,
-        ",\"seed\":\"{}\",\"score\":{},\"wave\":{},\"won\":{},\"wpm\":{},\"accuracy\":{},\"kills\":{},\"maxCombo\":{},\"ticks\":{}}}",
+        ",\"seed\":\"{}\",\"score\":{},\"level\":{},\"wpm\":{},\"accuracy\":{},\"kills\":{},\"bosses\":{},\"maxCombo\":{},\"ticks\":{}}}",
         replay.seed,
         stats.score,
-        verified.wave,
-        verified.outcome == Phase::Won,
+        verified.level,
         stats.wpm().round().clamp(0.0, 9999.0) as u32,
         (stats.accuracy() * 100.0).round().clamp(0.0, 100.0) as u32,
         stats.kills,
+        stats.bosses_killed,
         stats.max_combo,
         replay.ticks,
     );
@@ -137,9 +137,9 @@ const MAX_BUFFER: usize = 1 << 20;
 
 #[cfg(test)]
 mod tests {
-    use typeslayer_core::Game;
     use typeslayer_core::balance::TICK_SECONDS;
     use typeslayer_core::sim::{Bot, BotProfile};
+    use typeslayer_core::{Game, Phase};
 
     use super::*;
 
@@ -165,7 +165,10 @@ mod tests {
             json.contains(&format!("\"score\":{},", game.stats().score)),
             "{json}"
         );
-        assert!(json.contains("\"won\":true"), "{json}");
+        assert!(
+            json.contains(&format!("\"level\":{},", game.level())),
+            "{json}"
+        );
         assert!(
             json.contains(&format!("\"ticks\":{}}}", game.ticks())),
             "{json}"
@@ -180,7 +183,7 @@ mod tests {
             verify_json("garbage"),
             "{\"ok\":false,\"error\":\"not a valid replay (byte 0: unknown format)\"}"
         );
-        let unfinished = verify_json("TSR1:1:5:100:");
+        let unfinished = verify_json(&format!("TSR1:{RULES_VERSION}:5:100:"));
         assert!(
             unfinished.contains("ends before the run does"),
             "{unfinished}"

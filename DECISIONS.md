@@ -177,3 +177,72 @@ Agreed with the author in conversation on 2026-11-29; built on the
 - **Attempts.** Unlimited per day; the best one counts. A one-attempt rule
   could be dodged with a second name. This was my call, stated to the author.
 - **Boards.** One per day, plus an all-time board of best daily scores.
+
+## Gameplay v2: endless run (2026-11-29)
+
+Asked for by the author, with three details settled by asking them. This
+**replaces** the "Run shape", "Boss" and "Healing" entries under Game rules and
+the whole Balance section above; those describe the first version.
+
+- **No rounds.** Waves, intermissions and wave-clear rewards are gone.
+  Difficulty is a function of time survived (`typeslayer-core/src/ramp.rs`):
+  spawn rate and speed rise, Grunt words lengthen, special kinds unlock and
+  then crowd out the Grunt.
+- **Endless, with recurring bosses** (author's choice). There is no win state:
+  `Phase` is `Playing` or `Lost`. A boss arrives after every 150 s of normal
+  play; the countdown stops while one is out. Each is tougher than the last.
+- **A boss that arrives takes half of maximum HP and leaves** instead of
+  ending the run. Instant death made sense for a single final boss; for a
+  recurring one it would turn every run into "die at the first boss you
+  cannot beat". My call.
+- **Levels are time survived** (author's choice): one every 30 s. Each raises
+  maximum HP by 10 and heals 10 (author's choice), so a clean early game banks
+  health for later.
+- **Medics.** A pickup, modelled as an enemy kind so it shares all the typing
+  machinery. Carries a word from a new `[medical]` list, heals 15 HP when
+  typed, does no damage and does not break the combo if missed. Arrives every
+  16 to 26 s regardless of bosses. Does not count as a kill but does extend
+  the combo. My calls throughout; the author asked only for "medical words
+  that recover hp".
+- **Medical words left the enemy tiers.** "doctor", "nurse", "medicine" and so
+  on used to be ordinary enemy words; they now appear only on Medics, so green
+  always means healing.
+- **`[medical]` is optional in a custom word list.** Without it the built-in
+  medical words are used (minus any the list already uses for enemies), so
+  word lists written for the first version still load.
+- **The Splitter's marker changed from `+` to `%`** so that `+` can mean
+  Medic.
+- **High-score file.** The columns are now score, level, wpm, accuracy,
+  seconds, seed. Lines in the old format (with `won`/`lost`) are still read.
+- **`RULES_VERSION` is now 2.**
+
+### Balance
+
+Measured with `typeslayer --simulate --runs 300 --accuracy 95` (seeds 1..301).
+The bot always goes for whatever will arrive soonest and needs 0.25 s to find a
+new target, so a person at the same speed will do somewhat worse.
+
+| Bot WPM | Lasts 3 min | Lasts 5 min | Median run | Median level | Bosses killed |
+|--------:|------------:|------------:|-----------:|-------------:|--------------:|
+|      30 |          3% |          0% |       2:18 |            5 |             0 |
+|      40 |         98% |          0% |       3:36 |            8 |             0 |
+|      50 |        100% |          0% |       4:11 |            9 |             1 |
+|      60 |        100% |          4% |       4:33 |           10 |             1 |
+|      70 |        100% |         64% |       5:09 |           11 |             1 |
+|      80 |        100% |         98% |       6:43 |           14 |             2 |
+|     100 |        100% |        100% |       7:51 |           16 |             2 |
+|     130 |        100% |        100% |      10:10 |           21 |             3 |
+|     280 |        100% |        100% |      16:51 |           34 |             6 |
+
+- **Target kept from the brief:** a 60 WPM, 95% player usually lasts three to
+  five minutes. All 300 such runs lasted between 3:48 and 5:26.
+- **The ramp has a knee.** It is steep for the first 2.5 minutes so the game
+  gets interesting quickly, then gentler, so that typing skill rather than the
+  clock decides how much longer a run goes. Before this change 50, 60 and 70
+  WPM all died within 25 seconds of each other.
+- **Every run ends.** A small quadratic term in the spawn rate guarantees it:
+  even a 280 WPM bot (rejected by the leaderboard as inhuman) is dead by 18
+  minutes, inside the 30-minute cap on replays.
+- **Known weakness.** Runs between 40 and 60 WPM are still closer together
+  (3:36 to 4:33) than above 60. Score separates them better than time does.
+- `balance_targets_hold` in `typeslayer-core/tests/full_run.rs` pins the shape.

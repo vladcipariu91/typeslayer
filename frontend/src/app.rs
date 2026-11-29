@@ -17,7 +17,6 @@ pub enum Screen {
     Playing,
     Paused,
     GameOver,
-    Victory,
 }
 
 /// A short text that appears where something happened on the field.
@@ -148,7 +147,7 @@ impl App {
                 KeyCode::Esc => self.quit = true,
                 _ => {}
             },
-            Screen::GameOver | Screen::Victory => {
+            Screen::GameOver => {
                 if self.lockout > 0.0 {
                     return;
                 }
@@ -236,25 +235,44 @@ impl App {
     fn after_game_step(&mut self) {
         for event in self.game.drain_events() {
             match event {
-                GameEvent::WaveStarted { wave, boss } => {
-                    let text = if boss {
-                        "THE BOSS APPROACHES".to_string()
+                GameEvent::LevelUp { level, hp_gain } => {
+                    self.banner = Some(Banner {
+                        text: format!("LEVEL {level}   +{hp_gain} max HP"),
+                        ttl: 1.6,
+                    });
+                }
+                GameEvent::BossSpawned { number, .. } => {
+                    self.banner = Some(Banner {
+                        text: format!("BOSS {number} APPROACHES"),
+                        ttl: 2.0,
+                    });
+                }
+                GameEvent::BossKilled { bonus, .. } => {
+                    self.banner = Some(Banner {
+                        text: format!("Boss down  +{bonus}"),
+                        ttl: 2.2,
+                    });
+                }
+                GameEvent::Healed {
+                    amount,
+                    lane,
+                    distance,
+                } => self.floaters.push(Floater {
+                    lane,
+                    distance,
+                    text: if amount > 0 {
+                        format!("+{amount} HP")
                     } else {
-                        format!("WAVE {wave}")
-                    };
-                    self.banner = Some(Banner { text, ttl: 1.6 });
-                }
-                GameEvent::WaveCleared {
-                    wave,
-                    bonus,
-                    healed,
-                } => {
-                    let mut text = format!("Wave {wave} cleared  +{bonus}");
-                    if healed > 0 {
-                        text.push_str(&format!("  +{healed} HP"));
-                    }
-                    self.banner = Some(Banner { text, ttl: 2.2 });
-                }
+                        "full health".to_string()
+                    },
+                    good: true,
+                    ttl: 0.9,
+                }),
+                // A Medic's points are tiny; its heal floater says enough.
+                GameEvent::EnemyKilled {
+                    kind: EnemyKind::Medic,
+                    ..
+                } => {}
                 GameEvent::EnemyKilled {
                     lane,
                     distance,
@@ -279,7 +297,7 @@ impl App {
                         lane,
                         distance: 0.0,
                         text: if kind == EnemyKind::Boss {
-                            "CRUSHED".to_string()
+                            format!("BOSS HIT  -{damage}")
                         } else {
                             format!("-{damage}")
                         },
@@ -288,7 +306,7 @@ impl App {
                     });
                 }
                 GameEvent::Mistake { .. } => self.mistake_flash = 0.15,
-                GameEvent::EnemySpawned { .. } | GameEvent::Won | GameEvent::Lost => {}
+                GameEvent::EnemySpawned { .. } | GameEvent::Lost => {}
             }
         }
 
@@ -298,11 +316,7 @@ impl App {
     }
 
     fn finish_run(&mut self) {
-        self.screen = if self.game.phase() == Phase::Won {
-            Screen::Victory
-        } else {
-            Screen::GameOver
-        };
+        self.screen = Screen::GameOver;
         self.lockout = END_SCREEN_LOCKOUT;
         self.banner = None;
         self.notice = None;
@@ -392,7 +406,6 @@ mod tests {
         let mut a = app();
         press(&mut a, KeyCode::Enter);
         run(&mut a, 3.0);
-        assert_eq!(a.banner().map(|b| b.text.as_str()), Some("WAVE 1"));
         let word = a.game().enemies()[0].word.clone();
         let mut letters = word.chars();
         press(
@@ -515,23 +528,51 @@ mod tests {
     }
 
     #[test]
-    fn a_perfect_player_reaches_the_victory_screen() {
+    fn a_long_run_levels_up_meets_a_boss_and_still_ends() {
         let mut a = app();
         press(&mut a, KeyCode::Enter);
+        let mut banners: Vec<String> = Vec::new();
+        let mut healed = false;
         let mut frames = 0u32;
+        // Play far better than a person could for four minutes, then stop
+        // typing: with no way to win, the run must end in a game over.
         while a.screen() == Screen::Playing && frames < 30 * 900 {
             a.tick(1.0 / 30.0);
-            // Five kills a second is far beyond human, which is the point.
-            if frames.is_multiple_of(6) {
+            if frames < 30 * 240 && frames.is_multiple_of(6) {
                 kill_one(&mut a);
             }
+            if let Some(banner) = a.banner()
+                && banners.last() != Some(&banner.text)
+            {
+                banners.push(banner.text.clone());
+            }
+            healed |= a
+                .floaters()
+                .iter()
+                .any(|f| f.text.ends_with("HP") || f.text == "full health");
             frames += 1;
         }
-        assert_eq!(a.screen(), Screen::Victory);
-        assert_eq!(a.game().phase(), Phase::Won);
+        assert_eq!(a.screen(), Screen::GameOver);
+        assert_eq!(a.game().phase(), Phase::Lost);
+        assert!(a.game().level() >= 8);
+        assert!(a.game().stats().bosses_killed >= 1);
+        assert!(
+            banners.iter().any(|b| b.starts_with("LEVEL 2")),
+            "{banners:?}"
+        );
+        assert!(
+            banners.iter().any(|b| b == "BOSS 1 APPROACHES"),
+            "{banners:?}"
+        );
+        assert!(
+            banners.iter().any(|b| b.starts_with("Boss down")),
+            "{banners:?}"
+        );
+        assert!(healed, "a Medic's word should show a heal");
         assert_eq!(a.last_rank(), Some(0));
         let entry = a.scores().board().entries()[0];
-        assert!(entry.won && entry.wave == 10 && entry.accuracy == 100);
+        assert_eq!(entry.level, a.game().level());
+        assert!(entry.seconds >= 240 && entry.accuracy == 100);
     }
 
     #[test]

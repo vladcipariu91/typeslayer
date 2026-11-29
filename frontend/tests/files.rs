@@ -17,10 +17,10 @@ fn scratch(name: &str) -> PathBuf {
 fn entry(score: u64) -> ScoreEntry {
     ScoreEntry {
         score,
-        wave: 4,
+        level: 4,
         wpm: 61,
         accuracy: 95,
-        won: false,
+        seconds: 130,
         seed: 3,
     }
 }
@@ -194,5 +194,5 @@ fn a_custom_word_file_is_used() {
     );
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("2 runs"), "{text}");
-    assert!(text.contains("won                  100.0%"), "{text}");
+    assert!(text.contains("run length"), "{text}");
 }

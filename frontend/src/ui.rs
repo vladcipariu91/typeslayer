@@ -54,8 +54,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             draw_game(frame, area, app, true);
             draw_pause(frame, area);
         }
-        Screen::GameOver => draw_summary(frame, area, app, false),
-        Screen::Victory => draw_summary(frame, area, app, true),
+        Screen::GameOver => draw_summary(frame, area, app),
     }
 }
 
@@ -82,6 +81,10 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::from(
         "Words march on you. Type them before they arrive.",
     ));
+    lines.push(Line::styled(
+        "No rounds, no finish line: it gets harder until you fall.",
+        DIM,
+    ));
     lines.push(Line::default());
 
     let entries = app.scores().board().entries();
@@ -93,7 +96,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
             Style::new().add_modifier(Modifier::BOLD),
         ));
         // Leave room for the logo and footer on short terminals.
-        let room = usize::from(area.height.saturating_sub(17)).clamp(1, entries.len());
+        let room = usize::from(area.height.saturating_sub(18)).clamp(1, entries.len());
         for (rank, entry) in entries.iter().take(room).enumerate() {
             lines.push(score_line(rank, entry, false));
         }
@@ -113,18 +116,16 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
 
 fn score_line(rank: usize, entry: &ScoreEntry, highlight: bool) -> Line<'static> {
     let text = format!(
-        "{:>2}. {:>9}   wave {:>2}   {:>3} wpm   {:>3}%   {}",
+        "{:>2}. {:>9}   level {:>2}   {:>5}   {:>3} wpm   {:>3}%",
         rank + 1,
         group_digits(entry.score),
-        entry.wave,
+        entry.level,
+        clock(entry.seconds),
         entry.wpm,
         entry.accuracy,
-        if entry.won { "won " } else { "lost" },
     );
     let style = if highlight {
         Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-    } else if entry.won {
-        Style::new().fg(Color::Green)
     } else {
         Style::new()
     };
@@ -159,31 +160,19 @@ fn draw_centered_page(frame: &mut Frame, area: Rect, lines: Vec<Line>, border: C
 
 // ----- end of run -------------------------------------------------------------
 
-fn draw_summary(frame: &mut Frame, area: Rect, app: &App, won: bool) {
+fn draw_summary(frame: &mut Frame, area: Rect, app: &App) {
     let game = app.game();
     let stats = game.stats();
-    let wave = game.wave();
-    let (headline, colour) = if won {
-        ("V I C T O R Y", Color::Green)
-    } else {
-        ("Y O U   W E R E   O V E R R U N", Color::Red)
-    };
-    let seconds = stats.elapsed.max(0.0) as u32;
+    let (headline, colour) = ("Y O U   W E R E   O V E R R U N", Color::Red);
     let rows = [
         ("Score", group_digits(stats.score)),
-        (
-            "Wave",
-            if won {
-                format!("{0} / {0}", wave.total)
-            } else {
-                format!("{} / {}", wave.number, wave.total)
-            },
-        ),
+        ("Level", game.level().to_string()),
+        ("Time", clock(stats.elapsed.max(0.0) as u32)),
         ("Kills", stats.kills.to_string()),
+        ("Bosses", stats.bosses_killed.to_string()),
         ("Best combo", stats.max_combo.to_string()),
         ("Speed", format!("{:.0} WPM", stats.wpm())),
         ("Accuracy", format!("{:.0}%", stats.accuracy() * 100.0)),
-        ("Time", format!("{}:{:02}", seconds / 60, seconds % 60)),
         ("Seed", game.seed().to_string()),
     ];
 
@@ -273,7 +262,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let game = app.game();
     let player = game.player();
     let stats = game.stats();
-    let wave = game.wave();
+    let progress = game.progress();
 
     let block = Block::bordered()
         .title(" TYPESLAYER ")
@@ -294,23 +283,27 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         Color::Red
     };
-    let wave_text = if wave.boss {
+    let boss_tag = if progress.boss_active {
         Span::styled(
-            "BOSS",
+            "    BOSS",
             Style::new()
                 .fg(Color::LightRed)
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        Span::raw(format!("Wave {}/{}", wave.number, wave.total))
+        Span::raw("")
     };
     let top = Line::from(vec![
         Span::raw(" HP "),
         Span::styled("█".repeat(filled), Style::new().fg(hp_colour)),
         Span::styled("░".repeat(HP_BAR_WIDTH - filled), DIM),
         Span::raw(format!(" {:>3}/{}", player.hp.max(0), player.max_hp)),
-        Span::raw("    "),
-        wave_text,
+        Span::raw(format!(
+            "    Level {}    {}",
+            progress.level,
+            clock(stats.elapsed.max(0.0) as u32)
+        )),
+        boss_tag,
     ]);
 
     let combo_style = if stats.combo >= 10 {
@@ -410,17 +403,11 @@ fn draw_field(frame: &mut Frame, area: Rect, app: &App, paused: bool) {
         put(buf, lanes, x, y, &Line::styled(floater.text.clone(), style));
     }
 
-    let message = match (app.banner(), game.wave().intermission) {
-        (Some(banner), _) => Some(banner.text.clone()),
-        (None, Some(seconds)) if game.wave().boss => {
-            Some(format!("The boss arrives in {:.0}", seconds.ceil()))
-        }
-        (None, Some(seconds)) => Some(format!(
-            "Wave {} in {:.0}",
-            game.wave().number,
-            seconds.ceil()
-        )),
-        (None, None) => None,
+    let opening = game.enemies().is_empty() && game.stats().kills == 0;
+    let message = match app.banner() {
+        Some(banner) => Some(banner.text.clone()),
+        None if opening => Some("Get ready".to_string()),
+        None => None,
     };
     if let Some(text) = message {
         let width = text_width(&text).saturating_add(2);
@@ -457,8 +444,9 @@ fn marker(kind: EnemyKind) -> &'static str {
         EnemyKind::Runner => "> ",
         EnemyKind::Brute => "# ",
         EnemyKind::Lurker => "~ ",
-        EnemyKind::Splitter => "+ ",
+        EnemyKind::Splitter => "% ",
         EnemyKind::Shard => ". ",
+        EnemyKind::Medic => "+ ",
     }
 }
 
@@ -471,6 +459,7 @@ fn kind_colour(kind: EnemyKind) -> Color {
         EnemyKind::Splitter => Color::LightBlue,
         EnemyKind::Shard => Color::LightCyan,
         EnemyKind::Boss => Color::LightRed,
+        EnemyKind::Medic => Color::LightGreen,
     }
 }
 
@@ -486,7 +475,10 @@ fn word_spans(enemy: &Enemy, typed: &str) -> Vec<Span<'static>> {
         ];
     }
     let mut style = Style::new().fg(kind_colour(enemy.kind));
-    if enemy.eta() < DANGER_ETA {
+    if enemy.kind == EnemyKind::Medic {
+        // A pickup, not a threat: always green, and bold so it stands out.
+        style = style.add_modifier(Modifier::BOLD);
+    } else if enemy.eta() < DANGER_ETA {
         style = Style::new()
             .fg(Color::LightRed)
             .add_modifier(Modifier::BOLD);
@@ -584,6 +576,11 @@ pub(crate) fn column_for(lane: f32, total: u16, width: u16) -> u16 {
 
 fn text_width(text: &str) -> u16 {
     u16::try_from(Line::raw(text).width()).unwrap_or(u16::MAX)
+}
+
+/// Seconds as `m:ss`.
+pub(crate) fn clock(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// `1234567` becomes `1,234,567`.
@@ -689,7 +686,8 @@ mod tests {
         let screen = text(&render(&a, 80, 24));
         assert!(screen.contains("HIGH SCORES"), "{screen}");
         assert!(screen.contains(" 1. "), "{screen}");
-        assert!(screen.contains("lost"), "{screen}");
+        assert!(screen.contains("   level "), "{screen}");
+        assert!(screen.contains(" wpm "), "{screen}");
     }
 
     #[test]
@@ -703,7 +701,11 @@ mod tests {
         assert!(screen.contains("TYPESLAYER"));
         assert!(screen.contains("HP "));
         assert!(screen.contains("100/100"));
-        assert!(screen.contains("Wave 1/10"));
+        assert!(screen.contains("Level 1"));
+        assert!(
+            screen.contains("    0:0"),
+            "elapsed time in the header:\n{screen}"
+        );
         assert!(screen.contains("Score 0"));
         assert!(screen.contains("Combo 0 (x1.00)"));
         assert!(screen.contains("100% acc"));
@@ -797,12 +799,13 @@ mod tests {
         assert!(screen.contains("O V E R R U N"), "{screen}");
         for label in [
             "Score",
-            "Wave",
+            "Level",
+            "Time",
             "Kills",
+            "Bosses",
             "Best combo",
             "Speed",
             "Accuracy",
-            "Time",
             "Seed",
         ] {
             assert!(screen.contains(label), "{label} missing");
@@ -813,21 +816,38 @@ mod tests {
     }
 
     #[test]
-    fn boss_and_victory_screens_render() {
+    fn boss_medic_and_level_show_on_screen() {
         let mut a = app();
         press(&mut a, KeyCode::Enter);
-        let mut saw_boss = false;
+        let (mut saw_boss, mut saw_medic) = (false, false);
         let mut frames = 0u32;
-        while a.screen() == Screen::Playing && frames < 30 * 900 {
+        // Play well (one word every 0.2 s) until the first boss is out.
+        while a.screen() == Screen::Playing && frames < 30 * 400 && !saw_boss {
             a.tick(1.0 / 30.0);
-            if a.game().wave().boss && a.game().wave().intermission.is_none() && !saw_boss {
+            let game = a.game();
+            if let Some(medic) = game.enemies().iter().find(|e| e.kind == EnemyKind::Medic)
+                && !saw_medic
+            {
                 let buf = render(&a, 80, 24);
-                let screen = text(&buf);
-                let label = format!("BOSS x{}", typeslayer_core::balance::BOSS_WORDS);
-                assert!(screen.contains(&label), "{screen}");
+                let label = format!("+ {}", medic.word);
+                let (x, y) = find(&buf, &label).expect("medic on screen");
+                let cell = buf.cell((x, y)).expect("cell");
+                assert_eq!(cell.style().fg, Some(Color::LightGreen));
+                saw_medic = true;
+            }
+            if let Some(boss) = game.enemies().iter().find(|e| e.kind == EnemyKind::Boss) {
+                let screen = text(&render(&a, 80, 24));
+                assert!(
+                    screen.contains(&format!("BOSS x{}", boss.words_left)),
+                    "{screen}"
+                );
                 assert!(screen.contains('╔') && screen.contains('╝'));
-                let boss_word = a.game().enemies()[0].word.clone();
-                assert!(screen.contains(&boss_word), "{screen}");
+                assert!(screen.contains(&boss.word), "{screen}");
+                assert!(screen.contains("Level 6"), "{screen}");
+                assert!(
+                    screen.contains("    BOSS"),
+                    "boss tag in the header:\n{screen}"
+                );
                 saw_boss = true;
             }
             if frames.is_multiple_of(6) {
@@ -835,6 +855,7 @@ mod tests {
                     .game()
                     .enemies()
                     .iter()
+                    .filter(|e| e.kind != EnemyKind::Medic)
                     .min_by(|x, y| x.eta().total_cmp(&y.eta()))
                     .map(|e| e.word.clone());
                 if let Some(word) = word {
@@ -843,12 +864,10 @@ mod tests {
             }
             frames += 1;
         }
-        assert!(saw_boss);
-        assert_eq!(a.screen(), Screen::Victory);
+        assert!(saw_boss && saw_medic);
+        // Max health has grown with the levels and the bar shows it.
         let screen = text(&render(&a, 80, 24));
-        assert!(screen.contains("V I C T O R Y"), "{screen}");
-        assert!(screen.contains("10 / 10"));
-        assert!(screen.contains("New high score: #1"));
+        assert!(screen.contains("150/150"), "{screen}");
     }
 
     #[test]
@@ -902,7 +921,7 @@ mod tests {
         show("title", &a);
         press(&mut a, KeyCode::Enter);
         run(&mut a, 1.0);
-        show("intermission", &a);
+        show("opening", &a);
         run(&mut a, 11.0);
         let word = a.game().enemies()[0].word.clone();
         let prefix: String = word.chars().take(2).collect();
@@ -913,15 +932,25 @@ mod tests {
         press(&mut a, KeyCode::Tab);
         let mut frames = 0u32;
         let mut shown_boss = false;
+        let mut shown_medic = false;
         while a.screen() == Screen::Playing && frames < 30 * 900 {
             a.tick(1.0 / 30.0);
-            let minions = a.game().enemies().len() >= 2;
-            if a.game().wave().boss && minions && !shown_boss {
+            let boss = a.game().progress().boss_active;
+            if boss && a.game().enemies().len() >= 3 && !shown_boss {
                 show("boss", &a);
                 shown_boss = true;
             }
-            let pace = if a.game().wave().boss { 90 } else { 8 };
-            if frames.is_multiple_of(pace) {
+            if a.game()
+                .enemies()
+                .iter()
+                .any(|e| e.kind == EnemyKind::Medic)
+                && !shown_medic
+            {
+                show("medic", &a);
+                shown_medic = true;
+            }
+            let pace = if boss { 60 } else { 8 };
+            if frames < 30 * 260 && frames.is_multiple_of(pace) {
                 let word = a
                     .game()
                     .enemies()

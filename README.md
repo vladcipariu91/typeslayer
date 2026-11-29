@@ -1,12 +1,14 @@
 # Typeslayer
 
 A terminal typing roguelike. Words march down the screen at you; type a word to
-kill the enemy carrying it. Ten waves, a boss at the end, one life. A full run
-takes about five minutes.
+kill the enemy carrying it. There are no rounds and no finish line: the game
+gets harder the longer you last, a boss turns up every few minutes, and you
+have one life. A typical run is three to five minutes; a fast typist can go
+past ten.
 
 ```
 ┌ TYPESLAYER ──────────────────────────────────────────────────────────────────┐
-│ HP ████████████████████ 100/100    Wave 1/10                                 │
+│ HP ████████████████████ 100/100    Level 1    0:11                           │
 │ Score 0    Combo 0 (x1.00)    2 WPM    100% acc                              │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -44,7 +46,7 @@ cargo run --release -p frontend -- --seed 42
 | `--words <FILE>` | Use your own word list instead of the built-in one (format below). |
 | `--scores <FILE>` | Keep high scores in this file. |
 | `--no-scores` | Do not read or write a high-score file. |
-| `--simulate` | Play bot runs without a screen and print balance figures. Takes `--wpm`, `--accuracy` and `--runs`. |
+| `--simulate` | Play bot runs without a screen and print how long they last. Takes `--wpm`, `--accuracy` and `--runs`. |
 | `-h`, `--help` | Show help. |
 | `-V`, `--version` | Show the version. |
 
@@ -71,24 +73,35 @@ two (pause, then quit).
 ## How it plays
 
 - Every enemy carries a word. Type it and the enemy dies; let it reach the
-  line at the bottom and you take damage. At 0 HP the run is over.
-- As you type, the enemies whose words match so far are highlighted. A letter
-  that matches nothing is rejected: it costs accuracy and breaks your combo,
-  but you do not have to delete it. Use `Backspace` to switch to another word.
-- Each kill in a row raises the score multiplier, up to x3 at 40. A wrong key
+  line at the bottom and you take damage. At 0 HP the run is over. There is no
+  way to win, only to last longer and score more.
+- As you type, the words that match so far are highlighted. A letter that
+  matches nothing is rejected: it costs accuracy and breaks your combo, but
+  you do not have to delete it. Use `Backspace` to switch to another word.
+- Each word in a row raises the score multiplier, up to x3 at 40. A wrong key
   or taking a hit resets it.
-- Surviving a wave restores 10 HP and pays a bonus.
+- **Levels.** Every 30 seconds survived is a new level. Each one raises your
+  maximum HP by 10 and heals you by 10. Enemies come faster and quicker, their
+  words get longer, and new kinds appear.
+- **Medics.** Every 16 to 26 seconds a green `+` word drifts down: a medical
+  word such as `bandage` or `suture`. Type it to restore 15 HP. If you miss it,
+  it leaves without hurting you.
+- **Bosses.** After every two and a half minutes of normal play a boss
+  arrives. Ordinary enemies stop while it is out; it summons its own. Each boss
+  needs more words than the last. If it reaches you it takes half your maximum
+  HP and leaves.
 - Words are hidden while the game is paused.
 
-| Enemy | Marker | Behaviour |
+| Thing | Marker | Behaviour |
 |---|---|---|
 | Grunt | (none) | Steady pace. Its words get longer as the run goes on. |
 | Runner | `>` | Short word, fast, light hit. |
 | Brute | `#` | Long word, slow, heavy hit. |
 | Lurker | `~` | Creeps, then lunges. |
-| Splitter | `+` | Splits into two Shards when killed. |
+| Splitter | `%` | Splits into two Shards when killed. |
 | Shard | `.` | Fast fragment of a Splitter. |
-| Boss | box | Twelve words, summons minions, and ends the run if it arrives. |
+| Boss | box | Many words, summons minions, takes half your max HP if it arrives. |
+| Medic | `+` (green) | Not an enemy. Its word heals you. |
 
 Enemies about to arrive turn red.
 
@@ -102,18 +115,22 @@ cat dog sun
 planet garden
 [hard]
 labyrinth
+[medical]
+herb potion
 ```
 
 Words are separated by spaces or newlines. Only the letters a-z are allowed
-(upper case is folded), 2 to 24 letters each. All three tiers must be present
-and no word may appear twice. A problem is reported with its line number and
+(upper case is folded), 2 to 24 letters each. The three enemy tiers must be
+present and no word may appear twice. `[medical]` is optional: leave it out
+and the built-in medical words are used. A problem is reported with its line number and
 the game does not start:
 
 ```
 typeslayer: words.txt: line 7: duplicate word "cat" (first seen on line 3)
 ```
 
-The built-in list has 1,809 words in `typeslayer-core/data/words.txt`.
+The built-in list has 1,800 enemy words and 67 medical words in
+`typeslayer-core/data/words.txt`.
 
 ## High scores
 

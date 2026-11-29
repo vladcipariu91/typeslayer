@@ -4,6 +4,10 @@
 //! [`Game::update`] with the seconds elapsed since the last frame, and
 //! [`Game::drain_events`] to learn what happened. Everything else is read-only
 //! state for drawing.
+//!
+//! A run has no rounds and no finish line. Difficulty rises with time
+//! survived (see [`crate::ramp`]), a boss turns up every few minutes, and the
+//! run ends when the player's health reaches zero.
 
 use std::collections::VecDeque;
 
@@ -11,22 +15,22 @@ use rand::RngExt;
 use rand::seq::IndexedRandom;
 
 use crate::balance::{
-    BOSS_BONUS, BOSS_KNOCKBACK, BOSS_MAX_MINIONS, BOSS_MINION_INTERVAL, BOSS_MINION_SPEED,
-    BOSS_SPEED, BOSS_WORDS, COMBO_CAP, COMBO_STEP, FIRST_WAVE_DELAY, INTERMISSION,
-    MAX_PENDING_EVENTS, MAX_REPLAY_INPUTS, MAX_STEP, PLAYER_MAX_HP, RECENT_WORDS, RULES_VERSION,
-    SPAWN_JITTER, TICK_SECONDS, TOTAL_WAVES, WAVE_BONUS, WAVE_HEAL, WORD_PICK_ATTEMPTS,
+    BOSS_BONUS, BOSS_DAMAGE_FRACTION, BOSS_INTERVAL, BOSS_KNOCKBACK, BOSS_MAX_MINIONS,
+    BOSS_MINION_SPEED, COMBO_CAP, COMBO_STEP, FIRST_SPAWN_DELAY, LEVEL_HP_GAIN, LEVEL_SECONDS,
+    MAX_PENDING_EVENTS, MAX_REPLAY_INPUTS, MAX_STEP, MEDIC_HEAL, MEDIC_INTERVAL, PLAYER_MAX_HP,
+    RECENT_WORDS, RULES_VERSION, SPAWN_JITTER, TICK_SECONDS, WORD_PICK_ATTEMPTS,
 };
 use crate::enemy::{Enemy, EnemyId, EnemyKind};
+use crate::ramp;
 use crate::replay::Replay;
-use crate::waves;
 use crate::words::{Difficulty, WordBank};
 use crate::{GameRng, seeded_rng};
 
-/// Whether the run is still going.
+/// Whether the run is still going. There is no way to win: a run lasts until
+/// the player's health runs out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Playing,
-    Won,
     Lost,
 }
 
@@ -44,14 +48,11 @@ pub enum Input {
 /// Something that happened during `update` or `handle_input`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GameEvent {
-    WaveStarted {
-        wave: u32,
-        boss: bool,
-    },
-    WaveCleared {
-        wave: u32,
-        bonus: u64,
-        healed: i32,
+    /// A new level was reached: maximum health went up by `hp_gain` and the
+    /// player was healed by the same amount.
+    LevelUp {
+        level: u32,
+        hp_gain: i32,
     },
     EnemySpawned {
         id: EnemyId,
@@ -64,10 +65,27 @@ pub enum GameEvent {
         distance: f32,
         points: u64,
     },
+    /// A Medic's word was typed. `amount` is what was actually restored,
+    /// which is 0 at full health.
+    Healed {
+        amount: i32,
+        lane: f32,
+        distance: f32,
+    },
+    /// The `number`-th boss of the run has appeared.
+    BossSpawned {
+        number: u32,
+        words: u32,
+    },
     /// The boss lost a word but is still alive.
     BossDamaged {
         words_left: u32,
         points: u64,
+    },
+    /// The boss is dead. Follows its `EnemyKilled`.
+    BossKilled {
+        number: u32,
+        bonus: u64,
     },
     /// An enemy reached the player.
     PlayerHit {
@@ -75,11 +93,10 @@ pub enum GameEvent {
         damage: i32,
         lane: f32,
     },
-    /// A letter was typed that matches no enemy.
+    /// A letter was typed that matches nothing on the field.
     Mistake {
         typed: char,
     },
-    Won,
     Lost,
 }
 
@@ -87,6 +104,7 @@ pub enum GameEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Player {
     pub hp: i32,
+    /// Starts at [`PLAYER_MAX_HP`] and grows with every level.
     pub max_hp: i32,
 }
 
@@ -94,21 +112,24 @@ pub struct Player {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Stats {
     pub score: u64,
-    /// Kills in a row without a mistake or taking a hit.
+    /// Words in a row without a mistake or taking a hit.
     pub combo: u32,
     pub max_combo: u32,
+    /// Hostile enemies killed. Medics are not counted.
     pub kills: u32,
-    /// Letter keys pressed while enemies were on the field.
+    pub bosses_killed: u32,
+    /// Letter keys pressed while something was on the field.
     pub keystrokes: u32,
     /// Of those, how many extended a matching word.
     pub correct_keystrokes: u32,
     pub damage_taken: i32,
-    pub waves_cleared: u32,
+    /// Health restored by Medics.
+    pub healed: i32,
     /// Seconds of play, excluding anything the frontend did not pass to
     /// `update` (pauses, menus).
     pub elapsed: f32,
-    /// Seconds during which at least one enemy was on the field. WPM is
-    /// measured against this so intermissions do not drag it down.
+    /// Seconds during which something was on the field. WPM is measured
+    /// against this so the quiet opening does not drag it down.
     pub active_time: f32,
 }
 
@@ -137,24 +158,26 @@ impl Stats {
     }
 }
 
-/// Where the run is in its wave sequence.
+/// Where the run stands on its way up the difficulty ramp.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WaveInfo {
-    /// 1-based number of the current wave, or of the upcoming one during an
-    /// intermission.
-    pub number: u32,
-    pub total: u32,
-    pub boss: bool,
-    /// Seconds until the wave starts, while between waves.
-    pub intermission: Option<f32>,
-    /// Enemies this wave has yet to spawn.
-    pub remaining_spawns: u32,
+pub struct Progress {
+    /// Current level, starting at 1.
+    pub level: u32,
+    /// Seconds until the next level.
+    pub next_level_in: f32,
+    /// Whether a boss is on the field.
+    pub boss_active: bool,
+    /// Seconds of normal play until the next boss. Frozen while one is out.
+    pub next_boss_in: f32,
+    /// How many bosses have appeared so far.
+    pub bosses_seen: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum WaveState {
-    Intermission { remaining: f32 },
-    Active { to_spawn: u32, spawn_timer: f32 },
+/// Where an enemy's word comes from.
+#[derive(Debug, Clone, Copy)]
+enum WordSource {
+    Tier(Difficulty),
+    Medical,
 }
 
 /// One run of the game.
@@ -167,8 +190,14 @@ pub struct Game {
     enemies: Vec<Enemy>,
     next_id: u32,
     typed: String,
-    wave: u32,
-    wave_state: WaveState,
+    level: u32,
+    /// Seconds until the next ordinary enemy.
+    spawn_timer: f32,
+    /// Seconds until the next Medic.
+    medic_timer: f32,
+    /// Seconds of boss-free play until the next boss.
+    boss_timer: f32,
+    bosses_seen: u32,
     stats: Stats,
     phase: Phase,
     events: Vec<GameEvent>,
@@ -184,11 +213,14 @@ pub struct Game {
 }
 
 impl Game {
-    /// Starts a run. The same bank and seed, fed the same inputs and time
-    /// steps, always produce the same run.
+    /// Starts a run. The same bank and seed, fed the same inputs on the same
+    /// ticks, always produce the same run.
     pub fn new(bank: WordBank, seed: u64) -> Self {
+        let mut rng = seeded_rng(seed);
+        let (low, high) = MEDIC_INTERVAL;
+        let medic_timer = rng.random_range(low..high);
         Self {
-            rng: seeded_rng(seed),
+            rng,
             seed,
             bank,
             player: Player {
@@ -198,10 +230,11 @@ impl Game {
             enemies: Vec::new(),
             next_id: 0,
             typed: String::new(),
-            wave: 1,
-            wave_state: WaveState::Intermission {
-                remaining: FIRST_WAVE_DELAY,
-            },
+            level: 1,
+            spawn_timer: FIRST_SPAWN_DELAY,
+            medic_timer,
+            boss_timer: BOSS_INTERVAL,
+            bosses_seen: 0,
             stats: Stats::default(),
             phase: Phase::Playing,
             events: Vec::new(),
@@ -231,34 +264,53 @@ impl Game {
         &self.stats
     }
 
-    /// Enemies on the field, oldest first.
+    /// Current level, starting at 1 and rising with time survived.
+    pub fn level(&self) -> u32 {
+        self.level
+    }
+
+    /// Everything on the field, oldest first: enemies and Medics alike.
     pub fn enemies(&self) -> &[Enemy] {
         &self.enemies
     }
 
-    /// The letters typed so far. Always a prefix of at least one enemy's word,
-    /// or empty.
+    /// The letters typed so far. Always a prefix of at least one word on the
+    /// field, or empty.
     pub fn typed(&self) -> &str {
         &self.typed
     }
 
-    pub fn wave(&self) -> WaveInfo {
-        let (intermission, remaining_spawns) = match self.wave_state {
-            WaveState::Intermission { remaining } => (Some(remaining.max(0.0)), 0),
-            WaveState::Active { to_spawn, .. } => (None, to_spawn),
-        };
-        WaveInfo {
-            number: self.wave,
-            total: TOTAL_WAVES,
-            boss: waves::is_boss_wave(self.wave),
-            intermission,
-            remaining_spawns,
+    pub fn progress(&self) -> Progress {
+        let into_level = self.stats.elapsed.rem_euclid(LEVEL_SECONDS);
+        Progress {
+            level: self.level,
+            next_level_in: (LEVEL_SECONDS - into_level).max(0.0),
+            boss_active: self.boss_alive(),
+            next_boss_in: self.boss_timer.max(0.0),
+            bosses_seen: self.bosses_seen,
         }
     }
 
     /// Takes every event recorded since the last call.
     pub fn drain_events(&mut self) -> Vec<GameEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Number of ticks simulated so far.
+    pub fn ticks(&self) -> u32 {
+        self.ticks
+    }
+
+    /// Everything needed to re-run this game exactly: its seed, how long it
+    /// has run, and each input with its tick. `None` if the run was so long
+    /// that the record had to be cut off.
+    pub fn replay(&self) -> Option<Replay> {
+        self.recording_complete.then(|| Replay {
+            rules_version: RULES_VERSION,
+            seed: self.seed,
+            ticks: self.ticks,
+            inputs: self.recorded.clone(),
+        })
     }
 
     // ----- driving the game -----------------------------------------------
@@ -293,7 +345,8 @@ impl Game {
             self.stats.active_time += dt;
         }
 
-        self.step_wave(dt);
+        self.step_level();
+        self.step_spawning(dt);
         self.step_enemies(dt);
         self.resolve_arrivals();
         self.prune_typed();
@@ -303,14 +356,12 @@ impl Game {
             self.phase = Phase::Lost;
             self.typed.clear();
             self.push_event(GameEvent::Lost);
-            return;
         }
-        self.finish_wave_if_clear();
     }
 
     /// Applies one player action. Ignored once the run is over.
     ///
-    /// Inputs that change nothing (a symbol, a letter with no enemy on the
+    /// Inputs that change nothing (a symbol, a letter with nothing on the
     /// field, Backspace on an empty buffer) are dropped here and never
     /// recorded, so a replay holds only what mattered.
     pub fn handle_input(&mut self, input: Input) {
@@ -337,26 +388,9 @@ impl Game {
         }
     }
 
-    /// Number of ticks simulated so far.
-    pub fn ticks(&self) -> u32 {
-        self.ticks
-    }
-
-    /// Everything needed to re-run this game exactly: its seed, how long it
-    /// has run, and each input with its tick. `None` if the run was so long
-    /// that the record had to be cut off.
-    pub fn replay(&self) -> Option<Replay> {
-        self.recording_complete.then(|| Replay {
-            rules_version: RULES_VERSION,
-            seed: self.seed,
-            ticks: self.ticks,
-            inputs: self.recorded.clone(),
-        })
-    }
-
     // ----- typing ----------------------------------------------------------
 
-    /// `c` is a lower-case letter and at least one enemy is out; both are
+    /// `c` is a lower-case letter and the field is not empty; both are
     /// checked by `handle_input`.
     fn type_char(&mut self, c: char) {
         self.stats.keystrokes += 1;
@@ -374,7 +408,7 @@ impl Game {
         }
         self.stats.correct_keystrokes += 1;
 
-        // A completed word hits the closest enemy carrying it.
+        // A completed word hits the closest thing carrying it.
         let target = self
             .enemies
             .iter()
@@ -414,7 +448,7 @@ impl Game {
 
     /// Takes one word off a multi-word enemy and gives it the next one.
     fn damage_boss(&mut self, index: usize, points: u64) {
-        let next_word = self.pick_word(Difficulty::Hard);
+        let next_word = self.pick_word(WordSource::Tier(Difficulty::Hard));
         let Some(boss) = self.enemies.get_mut(index) else {
             return;
         };
@@ -437,7 +471,9 @@ impl Game {
             return;
         }
         let enemy = self.enemies.remove(index);
-        self.stats.kills += 1;
+        if enemy.kind.is_hostile() {
+            self.stats.kills += 1;
+        }
         self.push_event(GameEvent::EnemyKilled {
             id: enemy.id,
             kind: enemy.kind,
@@ -454,19 +490,30 @@ impl Game {
                     self.spawn(EnemyKind::Shard, lane, distance, enemy.speed);
                 }
             }
+            EnemyKind::Medic => {
+                let amount = MEDIC_HEAL.min(self.player.max_hp - self.player.hp).max(0);
+                self.player.hp += amount;
+                self.stats.healed += amount;
+                self.push_event(GameEvent::Healed {
+                    amount,
+                    lane: enemy.lane,
+                    distance: enemy.distance,
+                });
+            }
             EnemyKind::Boss => {
-                self.stats.score += BOSS_BONUS;
-                self.stats.waves_cleared += 1;
-                self.enemies.clear();
-                self.typed.clear();
-                self.phase = Phase::Won;
-                self.push_event(GameEvent::Won);
+                let bonus = BOSS_BONUS.saturating_mul(u64::from(enemy.boss_number));
+                self.stats.score = self.stats.score.saturating_add(bonus);
+                self.stats.bosses_killed += 1;
+                self.push_event(GameEvent::BossKilled {
+                    number: enemy.boss_number,
+                    bonus,
+                });
             }
             _ => {}
         }
     }
 
-    /// Drops the typed prefix if the enemy it was aimed at is gone.
+    /// Drops the typed prefix if the thing it was aimed at is gone.
     fn prune_typed(&mut self) {
         if self.typed.is_empty() {
             return;
@@ -480,96 +527,88 @@ impl Game {
         }
     }
 
-    // ----- waves and spawning ---------------------------------------------
+    // ----- levels and spawning ---------------------------------------------
 
-    fn step_wave(&mut self, dt: f32) {
-        match self.wave_state {
-            WaveState::Intermission { remaining } => {
-                let remaining = remaining - dt;
-                if remaining <= 0.0 {
-                    self.start_wave();
-                } else {
-                    self.wave_state = WaveState::Intermission { remaining };
-                }
-            }
-            WaveState::Active {
-                to_spawn,
-                spawn_timer,
-            } => {
-                if to_spawn == 0 {
-                    return;
-                }
-                let mut to_spawn = to_spawn;
-                let mut spawn_timer = spawn_timer - dt;
-                if spawn_timer <= 0.0 {
-                    let kind = waves::pick_kind(self.wave, &mut self.rng);
-                    let lane = self.pick_lane();
-                    let speed = waves::plan(self.wave).base_speed;
-                    // A failed spawn still counts, so a wave can never stall.
-                    self.spawn(kind, lane, 1.0, speed);
-                    to_spawn -= 1;
-                    let (low, high) = SPAWN_JITTER;
-                    let jitter = self.rng.random_range(low..high);
-                    spawn_timer += waves::plan(self.wave).spawn_interval * jitter;
-                }
-                self.wave_state = WaveState::Active {
-                    to_spawn,
-                    spawn_timer,
-                };
-            }
+    fn step_level(&mut self) {
+        let reached = ramp::level_at(self.stats.elapsed);
+        while self.level < reached {
+            self.level += 1;
+            self.player.max_hp = self.player.max_hp.saturating_add(LEVEL_HP_GAIN);
+            self.player.hp = self
+                .player
+                .hp
+                .saturating_add(LEVEL_HP_GAIN)
+                .min(self.player.max_hp);
+            self.push_event(GameEvent::LevelUp {
+                level: self.level,
+                hp_gain: LEVEL_HP_GAIN,
+            });
         }
     }
 
-    fn start_wave(&mut self) {
-        let boss = waves::is_boss_wave(self.wave);
-        self.push_event(GameEvent::WaveStarted {
-            wave: self.wave,
-            boss,
-        });
-        if boss {
-            self.wave_state = WaveState::Active {
-                to_spawn: 0,
-                spawn_timer: 0.0,
-            };
-            if self.spawn(EnemyKind::Boss, 0.5, 1.0, BOSS_SPEED).is_none() {
-                // Unreachable with a valid bank; never leave a run unwinnable.
-                self.phase = Phase::Won;
-                self.push_event(GameEvent::Won);
-            }
-        } else {
-            self.wave_state = WaveState::Active {
-                to_spawn: waves::plan(self.wave).count,
-                spawn_timer: 0.0,
-            };
-        }
+    fn boss_alive(&self) -> bool {
+        self.enemies.iter().any(|e| e.kind == EnemyKind::Boss)
     }
 
-    fn finish_wave_if_clear(&mut self) {
-        let spawning_done = matches!(self.wave_state, WaveState::Active { to_spawn: 0, .. });
-        if !spawning_done || !self.enemies.is_empty() || waves::is_boss_wave(self.wave) {
+    fn step_spawning(&mut self, dt: f32) {
+        // Medics keep coming whatever else is going on.
+        self.medic_timer -= dt;
+        if self.medic_timer <= 0.0 {
+            let lane = self.pick_lane();
+            let speed = ramp::base_speed(self.stats.elapsed);
+            self.spawn(EnemyKind::Medic, lane, 1.0, speed);
+            let (low, high) = MEDIC_INTERVAL;
+            self.medic_timer += self.rng.random_range(low..high);
+        }
+
+        // A boss replaces the ordinary stream of enemies with its own
+        // minions, and the countdown to the next boss waits until it is gone.
+        if self.boss_alive() {
             return;
         }
-        let bonus = u64::from(self.wave) * WAVE_BONUS;
-        let healed = WAVE_HEAL.min(self.player.max_hp - self.player.hp).max(0);
-        self.player.hp += healed;
-        self.stats.score += bonus;
-        self.stats.waves_cleared += 1;
-        self.push_event(GameEvent::WaveCleared {
-            wave: self.wave,
-            bonus,
-            healed,
-        });
-        self.wave += 1;
-        self.wave_state = WaveState::Intermission {
-            remaining: INTERMISSION,
+        self.boss_timer -= dt;
+        if self.boss_timer <= 0.0 {
+            self.boss_timer = BOSS_INTERVAL;
+            self.spawn_boss();
+            return;
+        }
+
+        self.spawn_timer -= dt;
+        if self.spawn_timer <= 0.0 {
+            let kind = ramp::pick_kind(self.level, &mut self.rng);
+            let lane = self.pick_lane();
+            let speed = ramp::base_speed(self.stats.elapsed);
+            self.spawn(kind, lane, 1.0, speed);
+            let (low, high) = SPAWN_JITTER;
+            let jitter = self.rng.random_range(low..high);
+            self.spawn_timer += ramp::spawn_interval(self.stats.elapsed) * jitter;
+        }
+    }
+
+    fn spawn_boss(&mut self) {
+        let number = self.bosses_seen.saturating_add(1);
+        let plan = ramp::boss_plan(number);
+        let Some(id) = self.spawn(EnemyKind::Boss, 0.5, 1.0, plan.speed) else {
+            return;
         };
+        self.bosses_seen = number;
+        if let Some(boss) = self.enemies.iter_mut().find(|e| e.id == id) {
+            boss.words_left = plan.words.max(1);
+            boss.boss_number = number;
+            boss.minion_interval = plan.minion_interval;
+            boss.minion_timer = plan.minion_interval;
+        }
+        self.push_event(GameEvent::BossSpawned {
+            number,
+            words: plan.words,
+        });
     }
 
     fn step_enemies(&mut self, dt: f32) {
         let minions = self
             .enemies
             .iter()
-            .filter(|e| e.kind != EnemyKind::Boss)
+            .filter(|e| e.kind.is_hostile() && e.kind != EnemyKind::Boss)
             .count();
         let mut summon = false;
         for enemy in &mut self.enemies {
@@ -577,7 +616,7 @@ impl Game {
             if enemy.kind == EnemyKind::Boss {
                 enemy.minion_timer -= dt;
                 if enemy.minion_timer <= 0.0 {
-                    enemy.minion_timer += BOSS_MINION_INTERVAL;
+                    enemy.minion_timer += enemy.minion_interval;
                     summon = minions < BOSS_MAX_MINIONS;
                 }
             }
@@ -589,7 +628,7 @@ impl Game {
                 EnemyKind::Grunt
             };
             let lane = self.pick_lane();
-            let speed = waves::plan(self.wave).base_speed * BOSS_MINION_SPEED;
+            let speed = ramp::base_speed(self.stats.elapsed) * BOSS_MINION_SPEED;
             self.spawn(kind, lane, 1.0, speed);
         }
     }
@@ -603,13 +642,16 @@ impl Game {
             .partition(Enemy::has_arrived);
         self.enemies = alive;
         for enemy in arrived {
-            let damage = if enemy.kind == EnemyKind::Boss {
-                self.player.hp.max(enemy.kind.damage())
-            } else {
-                enemy.kind.damage()
+            let damage = match enemy.kind {
+                // A Medic that is not caught just leaves.
+                EnemyKind::Medic => continue,
+                EnemyKind::Boss => {
+                    ((self.player.max_hp as f32 * BOSS_DAMAGE_FRACTION).ceil() as i32).max(1)
+                }
+                kind => kind.damage(),
             };
-            self.player.hp -= damage;
-            self.stats.damage_taken += damage;
+            self.player.hp = self.player.hp.saturating_sub(damage);
+            self.stats.damage_taken = self.stats.damage_taken.saturating_add(damage);
             self.stats.combo = 0;
             self.push_event(GameEvent::PlayerHit {
                 kind: enemy.kind,
@@ -619,11 +661,15 @@ impl Game {
         }
     }
 
-    /// Adds an enemy with a freshly picked word. Returns `None` only if no
-    /// word could be found, which a valid [`WordBank`] rules out.
+    /// Adds something to the field with a freshly picked word. Returns `None`
+    /// only if no word could be found, which a valid [`WordBank`] rules out.
     fn spawn(&mut self, kind: EnemyKind, lane: f32, distance: f32, speed: f32) -> Option<EnemyId> {
-        let tier = waves::word_tier(kind, self.wave, &mut self.rng);
-        let word = self.pick_word(tier)?;
+        let source = match (kind, kind.fixed_tier()) {
+            (EnemyKind::Medic, _) => WordSource::Medical,
+            (_, Some(tier)) => WordSource::Tier(tier),
+            (_, None) => WordSource::Tier(ramp::grunt_tier(self.stats.elapsed, &mut self.rng)),
+        };
+        let word = self.pick_word(source)?;
         let id = EnemyId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         self.remember(word.clone());
@@ -633,14 +679,12 @@ impl Game {
             word,
             lane: lane.clamp(0.0, 1.0),
             distance,
-            words_left: if kind == EnemyKind::Boss {
-                BOSS_WORDS.max(1)
-            } else {
-                1
-            },
+            words_left: 1,
             speed,
             age: 0.0,
-            minion_timer: BOSS_MINION_INTERVAL,
+            boss_number: 0,
+            minion_timer: 0.0,
+            minion_interval: 0.0,
         });
         self.push_event(GameEvent::EnemySpawned { id, kind });
         Some(id)
@@ -648,11 +692,14 @@ impl Game {
 
     /// Chooses a word that can be typed unambiguously.
     ///
-    /// Preference order: a word whose first letter no live enemy uses and that
-    /// was not seen recently; then any word that is not a prefix of (or
-    /// prefixed by) a live word; then, for tiny custom lists, anything at all.
-    fn pick_word(&mut self, tier: Difficulty) -> Option<String> {
-        let words = self.bank.words(tier);
+    /// Preference order: a word whose first letter nothing on the field uses
+    /// and that was not seen recently; then any word that is not a prefix of
+    /// (or prefixed by) a live word; then, for tiny custom lists, anything.
+    fn pick_word(&mut self, source: WordSource) -> Option<String> {
+        let words = match source {
+            WordSource::Tier(tier) => self.bank.words(tier),
+            WordSource::Medical => self.bank.medical(),
+        };
         let mut fallback: Option<&String> = None;
         for attempt in 0..WORD_PICK_ATTEMPTS {
             let candidate = words.choose(&mut self.rng)?;
@@ -688,7 +735,7 @@ impl Game {
         }
     }
 
-    /// Picks a lane away from enemies that have only just spawned, so words
+    /// Picks a lane away from things that have only just spawned, so words
     /// do not land on top of each other.
     fn pick_lane(&mut self) -> f32 {
         let mut best = 0.5;
@@ -721,14 +768,18 @@ impl Game {
 mod tests {
     use super::*;
 
+    const FAR: f32 = 1.0e9;
+
     fn bank() -> WordBank {
         WordBank::builtin().expect("built-in word list")
     }
 
-    /// A game whose wave spawner stays out of the way.
+    /// A game where nothing spawns on its own.
     fn quiet_game() -> Game {
         let mut game = Game::new(bank(), 1);
-        game.wave_state = WaveState::Intermission { remaining: 1.0e9 };
+        game.spawn_timer = FAR;
+        game.medic_timer = FAR;
+        game.boss_timer = FAR;
         game
     }
 
@@ -741,14 +792,12 @@ mod tests {
             word: word.to_string(),
             lane: 0.5,
             distance,
-            words_left: if kind == EnemyKind::Boss {
-                BOSS_WORDS
-            } else {
-                1
-            },
+            words_left: 1,
             speed: 0.1,
             age: 0.0,
-            minion_timer: BOSS_MINION_INTERVAL,
+            boss_number: 0,
+            minion_timer: 0.0,
+            minion_interval: 0.0,
         });
         id
     }
@@ -767,45 +816,97 @@ mod tests {
     }
 
     #[test]
-    fn new_game_waits_for_the_first_wave() {
+    fn a_new_game_is_quiet_for_a_moment() {
         let game = Game::new(bank(), 42);
         assert_eq!(game.phase(), Phase::Playing);
         assert_eq!(game.seed(), 42);
+        assert_eq!(game.level(), 1);
         assert_eq!(game.player().hp, PLAYER_MAX_HP);
+        assert_eq!(game.player().max_hp, PLAYER_MAX_HP);
         assert!(game.enemies().is_empty());
         assert_eq!(game.typed(), "");
-        let wave = game.wave();
-        assert_eq!(
-            (wave.number, wave.total, wave.boss),
-            (1, TOTAL_WAVES, false)
-        );
-        assert_eq!(wave.intermission, Some(FIRST_WAVE_DELAY));
+        let progress = game.progress();
+        assert_eq!(progress.level, 1);
+        assert!(!progress.boss_active);
+        assert_eq!(progress.next_boss_in, BOSS_INTERVAL);
+        assert_eq!(progress.next_level_in, LEVEL_SECONDS);
     }
 
     #[test]
-    fn first_wave_starts_and_spawns_after_the_delay() {
+    fn enemies_start_arriving_after_the_opening_delay() {
         let mut game = Game::new(bank(), 42);
-        run(&mut game, FIRST_WAVE_DELAY - 0.2);
+        run(&mut game, FIRST_SPAWN_DELAY - 0.2);
         assert!(game.enemies().is_empty());
         run(&mut game, 0.5);
         assert_eq!(game.enemies().len(), 1);
-        let events = game.drain_events();
-        assert!(events.contains(&GameEvent::WaveStarted {
-            wave: 1,
-            boss: false
-        }));
         assert!(
-            events
+            game.drain_events()
                 .iter()
                 .any(|e| matches!(e, GameEvent::EnemySpawned { .. }))
         );
         assert!(game.drain_events().is_empty());
-        let wave = game.wave();
-        assert_eq!(wave.intermission, None);
-        assert_eq!(wave.remaining_spawns, waves::plan(1).count - 1);
         let enemy = &game.enemies()[0];
         assert_eq!(enemy.kind, EnemyKind::Grunt);
         assert!(enemy.distance > 0.9 && enemy.eta().is_finite());
+    }
+
+    #[test]
+    fn enemies_keep_coming_faster_with_no_rounds_or_breaks() {
+        let mut game = Game::new(bank(), 8);
+        game.player.hp = i32::MAX / 2;
+        game.player.max_hp = i32::MAX / 2;
+        game.boss_timer = FAR;
+        let mut spawned_in_minute = [0u32; 4];
+        let mut longest_gap = 0.0f32;
+        let mut since_last = 0.0f32;
+        for count in &mut spawned_in_minute {
+            for _ in 0..(60 * 60) {
+                game.tick();
+                since_last += TICK_SECONDS;
+                for event in game.drain_events() {
+                    if matches!(event, GameEvent::EnemySpawned { kind, .. } if kind.is_hostile()) {
+                        *count += 1;
+                        longest_gap = longest_gap.max(since_last);
+                        since_last = 0.0;
+                    }
+                }
+            }
+        }
+        assert!(
+            spawned_in_minute.windows(2).all(|pair| pair[1] > pair[0]),
+            "{spawned_in_minute:?}"
+        );
+        assert!(
+            longest_gap < 4.5,
+            "a {longest_gap}s lull looks like a round break"
+        );
+    }
+
+    #[test]
+    fn each_level_raises_max_health_and_heals() {
+        let mut game = quiet_game();
+        game.player.hp = 40;
+        run(&mut game, LEVEL_SECONDS - 0.5);
+        assert_eq!(game.level(), 1);
+        assert_eq!(game.player().max_hp, PLAYER_MAX_HP);
+
+        run(&mut game, 1.0);
+        assert_eq!(game.level(), 2);
+        assert_eq!(game.player().max_hp, PLAYER_MAX_HP + LEVEL_HP_GAIN);
+        assert_eq!(game.player().hp, 40 + LEVEL_HP_GAIN);
+        assert!(game.drain_events().contains(&GameEvent::LevelUp {
+            level: 2,
+            hp_gain: LEVEL_HP_GAIN
+        }));
+
+        // At full health the gain still lands: the ceiling moves with it.
+        game.player.hp = game.player.max_hp;
+        run(&mut game, LEVEL_SECONDS);
+        assert_eq!(game.level(), 3);
+        assert_eq!(game.player().max_hp, PLAYER_MAX_HP + 2 * LEVEL_HP_GAIN);
+        assert_eq!(game.player().hp, game.player().max_hp);
+        let progress = game.progress();
+        assert!(progress.next_level_in > 0.0 && progress.next_level_in <= LEVEL_SECONDS);
     }
 
     #[test]
@@ -934,7 +1035,7 @@ mod tests {
     #[test]
     fn an_arriving_enemy_hurts_and_breaks_the_combo() {
         let mut game = quiet_game();
-        put(&mut game, EnemyKind::Brute, "elephant", 0.001);
+        put(&mut game, EnemyKind::Brute, "elephant", 0.0005);
         put(&mut game, EnemyKind::Grunt, "cat", 0.9);
         game.stats.combo = 7;
         type_str(&mut game, "ele");
@@ -963,17 +1064,18 @@ mod tests {
     fn running_out_of_health_ends_the_run_for_good() {
         let mut game = quiet_game();
         game.player.hp = 5;
-        put(&mut game, EnemyKind::Grunt, "cat", 0.001);
+        put(&mut game, EnemyKind::Grunt, "cat", 0.0005);
         put(&mut game, EnemyKind::Grunt, "dog", 0.9);
         game.update(0.05);
         assert_eq!(game.phase(), Phase::Lost);
         assert_eq!(game.player().hp, 0);
         assert_eq!(game.drain_events().last(), Some(&GameEvent::Lost));
 
-        let before = (game.stats, game.enemies.clone());
+        let before = (game.stats, game.enemies.clone(), game.ticks);
         type_str(&mut game, "dog");
         game.update(0.05);
-        assert_eq!((game.stats, game.enemies.clone()), before);
+        game.tick();
+        assert_eq!((game.stats, game.enemies.clone(), game.ticks), before);
         assert!(game.drain_events().is_empty());
     }
 
@@ -1030,61 +1132,136 @@ mod tests {
         assert!(with_lunge - creep > grunt * 1.5);
         for kind in EnemyKind::ALL {
             assert!(kind.mean_speed_factor() > 0.0, "{}", kind.name());
-            assert!(kind.damage() > 0 && kind.score_per_letter() > 0);
+            assert!(kind.score_per_letter() > 0);
+            assert_eq!(kind.damage() > 0, kind.is_hostile(), "{}", kind.name());
         }
     }
 
     #[test]
-    fn the_boss_takes_every_word_and_then_the_run_is_won() {
+    fn medics_carry_medical_words_and_arrive_on_their_own_clock() {
+        let mut game = Game::new(bank(), 5);
+        game.spawn_timer = FAR;
+        game.boss_timer = FAR;
+        game.player.hp = 1;
+        run(&mut game, MEDIC_INTERVAL.1 + 0.5);
+        let medics: Vec<_> = game
+            .enemies()
+            .iter()
+            .filter(|e| e.kind == EnemyKind::Medic)
+            .collect();
+        assert_eq!(medics.len(), 1);
+        let bank = bank();
+        assert!(
+            bank.medical().contains(&medics[0].word),
+            "{}",
+            medics[0].word
+        );
+    }
+
+    #[test]
+    fn typing_a_medical_word_restores_health() {
         let mut game = quiet_game();
-        game.wave = TOTAL_WAVES;
-        game.wave_state = WaveState::Intermission { remaining: 0.01 };
-        game.update(0.05);
-        assert!(game.wave().boss);
-        assert!(game.drain_events().contains(&GameEvent::WaveStarted {
-            wave: TOTAL_WAVES,
-            boss: true
-        }));
-        assert_eq!(game.enemies().len(), 1);
-        assert_eq!(game.enemies()[0].kind, EnemyKind::Boss);
-        assert_eq!(game.enemies()[0].words_left, BOSS_WORDS);
+        game.player.hp = 50;
+        game.stats.combo = 4;
+        put(&mut game, EnemyKind::Medic, "bandage", 0.5);
+        type_str(&mut game, "bandage");
 
-        game.enemies[0].distance = 0.5;
-        let first = game.enemies()[0].word.clone();
-        type_str(&mut game, &first);
-        let boss = &game.enemies()[0];
-        assert_eq!(boss.words_left, BOSS_WORDS - 1);
-        assert_ne!(boss.word, first);
-        assert!((boss.distance - (0.5 + BOSS_KNOCKBACK)).abs() < 1e-6);
-        assert_eq!(game.stats().kills, 0);
-        assert!(game.drain_events().iter().any(
-            |e| matches!(e, GameEvent::BossDamaged { words_left, .. } if *words_left == BOSS_WORDS - 1)
-        ));
-
-        for _ in 1..BOSS_WORDS {
-            assert_eq!(game.phase(), Phase::Playing);
-            let word = game.enemies()[0].word.clone();
-            type_str(&mut game, &word);
-        }
-        assert_eq!(game.phase(), Phase::Won);
+        assert_eq!(game.player().hp, 50 + MEDIC_HEAL);
+        assert_eq!(game.stats().healed, MEDIC_HEAL);
+        assert_eq!(game.stats().kills, 0, "a Medic is not a kill");
+        assert_eq!(game.stats().combo, 5, "but it keeps the combo going");
+        assert!(game.stats().score > 0);
         assert!(game.enemies().is_empty());
-        assert!(game.stats().score > BOSS_BONUS);
-        assert_eq!(game.drain_events().last(), Some(&GameEvent::Won));
+        assert!(game.drain_events().iter().any(|e| matches!(
+            e,
+            GameEvent::Healed { amount, .. } if *amount == MEDIC_HEAL
+        )));
+
+        // Healing stops at the maximum.
+        game.player.hp = game.player.max_hp - 4;
+        put(&mut game, EnemyKind::Medic, "suture", 0.5);
+        type_str(&mut game, "suture");
+        assert_eq!(game.player().hp, game.player().max_hp);
+        assert_eq!(game.stats().healed, MEDIC_HEAL + 4);
     }
 
     #[test]
-    fn the_boss_summons_a_limited_number_of_minions() {
+    fn a_missed_medic_leaves_without_harm() {
         let mut game = quiet_game();
-        game.wave = TOTAL_WAVES;
-        game.wave_state = WaveState::Active {
-            to_spawn: 0,
-            spawn_timer: 0.0,
-        };
-        put(&mut game, EnemyKind::Boss, "labyrinth", 1.0);
-        game.enemies[0].speed = 0.0;
-        // Freeze minions in place so none arrive during the test.
-        for _ in 0..(BOSS_MINION_INTERVAL as u32 * 12) {
-            run(&mut game, 1.0);
+        game.stats.combo = 6;
+        put(&mut game, EnemyKind::Medic, "bandage", 0.0005);
+        type_str(&mut game, "ban");
+        game.update(0.05);
+        assert!(game.enemies().is_empty());
+        assert_eq!(game.player().hp, PLAYER_MAX_HP);
+        assert_eq!(game.stats().damage_taken, 0);
+        assert_eq!(game.stats().combo, 6, "missing a Medic is not a mistake");
+        assert_eq!(game.typed(), "");
+        assert!(
+            !game
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, GameEvent::PlayerHit { .. }))
+        );
+    }
+
+    #[test]
+    fn a_boss_appears_on_schedule_and_pauses_ordinary_spawns() {
+        let mut game = Game::new(bank(), 3);
+        game.player.hp = i32::MAX / 2;
+        game.player.max_hp = i32::MAX / 2;
+        run(&mut game, BOSS_INTERVAL - 1.0);
+        assert!(!game.progress().boss_active);
+        assert!(game.progress().next_boss_in < 1.5);
+        game.drain_events();
+
+        run(&mut game, 1.5);
+        let progress = game.progress();
+        assert!(progress.boss_active);
+        assert_eq!(progress.bosses_seen, 1);
+        let plan = ramp::boss_plan(1);
+        assert!(game.drain_events().contains(&GameEvent::BossSpawned {
+            number: 1,
+            words: plan.words
+        }));
+        let boss = game
+            .enemies()
+            .iter()
+            .find(|e| e.kind == EnemyKind::Boss)
+            .expect("a boss");
+        assert_eq!(boss.words_left, plan.words);
+
+        // While it lives, only its minions (Runners and Grunts) and Medics
+        // arrive, and the next-boss clock does not move.
+        let frozen = game.progress().next_boss_in;
+        for _ in 0..(10 * 60) {
+            game.tick();
+            for enemy in &mut game.enemies {
+                enemy.distance = enemy.distance.max(0.5);
+            }
+        }
+        assert_eq!(game.progress().next_boss_in, frozen);
+        for event in game.drain_events() {
+            if let GameEvent::EnemySpawned { kind, .. } = event {
+                assert!(
+                    matches!(
+                        kind,
+                        EnemyKind::Runner | EnemyKind::Grunt | EnemyKind::Medic
+                    ),
+                    "{kind:?} spawned during a boss"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_boss_summons_a_limited_number_of_minions() {
+        let mut game = quiet_game();
+        game.boss_timer = 0.01;
+        game.update(0.05);
+        // Freeze everything in place so nothing arrives during the test.
+        for _ in 0..(60 * 60) {
+            game.tick();
             for enemy in &mut game.enemies {
                 enemy.distance = 1.0;
             }
@@ -1095,47 +1272,93 @@ mod tests {
             .filter(|e| e.kind != EnemyKind::Boss)
             .count();
         assert_eq!(minions, BOSS_MAX_MINIONS);
-        assert_eq!(game.phase(), Phase::Playing);
     }
 
     #[test]
-    fn the_boss_arriving_is_fatal_at_any_health() {
+    fn a_boss_takes_every_word_then_pays_out_and_play_resumes() {
         let mut game = quiet_game();
-        game.player.max_hp = 500;
-        game.player.hp = 500;
-        put(&mut game, EnemyKind::Boss, "labyrinth", 0.0001);
+        game.boss_timer = 0.01;
+        game.update(0.05);
+        game.drain_events();
+        let total = ramp::boss_plan(1).words;
+        assert_eq!(game.enemies()[0].kind, EnemyKind::Boss);
+
+        game.enemies[0].distance = 0.5;
+        let first = game.enemies()[0].word.clone();
+        type_str(&mut game, &first);
+        let boss = &game.enemies()[0];
+        assert_eq!(boss.words_left, total - 1);
+        assert_ne!(boss.word, first);
+        assert!((boss.distance - (0.5 + BOSS_KNOCKBACK)).abs() < 1e-6);
+        assert_eq!(game.stats().kills, 0);
+        assert!(game.drain_events().iter().any(
+            |e| matches!(e, GameEvent::BossDamaged { words_left, .. } if *words_left == total - 1)
+        ));
+
+        for _ in 1..total {
+            let word = game
+                .enemies()
+                .iter()
+                .find(|e| e.kind == EnemyKind::Boss)
+                .expect("boss still alive")
+                .word
+                .clone();
+            type_str(&mut game, &word);
+        }
+        assert_eq!(
+            game.phase(),
+            Phase::Playing,
+            "killing a boss does not end the run"
+        );
+        assert!(!game.progress().boss_active);
+        assert_eq!(game.stats().bosses_killed, 1);
+        assert_eq!(game.stats().kills, 1);
+        assert!(game.stats().score > BOSS_BONUS);
+        assert!(game.drain_events().contains(&GameEvent::BossKilled {
+            number: 1,
+            bonus: BOSS_BONUS
+        }));
+        assert_eq!(game.progress().next_boss_in, BOSS_INTERVAL);
+
+        // The second boss is tougher.
+        game.boss_timer = 0.01;
+        game.update(0.05);
+        let second = game
+            .enemies()
+            .iter()
+            .find(|e| e.kind == EnemyKind::Boss)
+            .expect("second boss");
+        assert_eq!(second.words_left, ramp::boss_plan(2).words);
+        assert!(second.words_left > total);
+        assert_eq!(game.progress().bosses_seen, 2);
+    }
+
+    #[test]
+    fn an_arriving_boss_takes_half_of_max_health_and_leaves() {
+        let mut game = quiet_game();
+        game.player.max_hp = 160;
+        game.player.hp = 160;
+        game.boss_timer = 0.01;
+        game.update(0.05);
+        game.enemies[0].distance = 0.0001;
+        game.update(0.05);
+        assert_eq!(game.phase(), Phase::Playing);
+        assert_eq!(game.player().hp, 80);
+        assert!(!game.progress().boss_active);
+        assert_eq!(game.stats().bosses_killed, 0);
+
+        // Weakened, the same hit is fatal.
+        game.player.hp = 60;
+        game.boss_timer = 0.01;
+        game.update(0.05);
+        let boss = game
+            .enemies
+            .iter_mut()
+            .find(|e| e.kind == EnemyKind::Boss)
+            .expect("second boss");
+        boss.distance = 0.0001;
         game.update(0.05);
         assert_eq!(game.phase(), Phase::Lost);
-        assert_eq!(game.player().hp, 0);
-    }
-
-    #[test]
-    fn clearing_a_wave_heals_pays_and_queues_the_next() {
-        let mut game = quiet_game();
-        game.player.hp = 95;
-        game.wave = 3;
-        game.wave_state = WaveState::Active {
-            to_spawn: 0,
-            spawn_timer: 0.0,
-        };
-        put(&mut game, EnemyKind::Grunt, "cat", 0.5);
-        game.update(0.05);
-        assert_eq!(game.wave().number, 3, "not clear while an enemy lives");
-
-        type_str(&mut game, "cat");
-        let score = game.stats().score;
-        game.update(0.05);
-        assert_eq!(game.player().hp, PLAYER_MAX_HP, "healing stops at max");
-        assert_eq!(game.stats().score, score + 3 * WAVE_BONUS);
-        assert_eq!(game.stats().waves_cleared, 1);
-        let wave = game.wave();
-        assert_eq!(wave.number, 4);
-        assert!(wave.intermission.is_some());
-        assert!(game.drain_events().contains(&GameEvent::WaveCleared {
-            wave: 3,
-            bonus: 3 * WAVE_BONUS,
-            healed: 5
-        }));
     }
 
     #[test]
@@ -1154,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn only_time_with_enemies_counts_towards_wpm() {
+    fn only_time_with_something_on_the_field_counts_towards_wpm() {
         let mut game = quiet_game();
         run(&mut game, 1.0);
         assert_eq!(game.stats().active_time, 0.0);
@@ -1177,10 +1400,10 @@ mod tests {
     #[test]
     fn live_words_never_shadow_each_other() {
         let mut game = Game::new(bank(), 99);
-        game.player.max_hp = i32::MAX;
-        game.player.hp = i32::MAX;
-        for _ in 0..(120 * 20) {
-            game.update(0.05);
+        game.player.max_hp = i32::MAX / 2;
+        game.player.hp = i32::MAX / 2;
+        for _ in 0..(240 * 60) {
+            game.tick();
             let words: Vec<&str> = game.enemies().iter().map(|e| e.word.as_str()).collect();
             for (i, a) in words.iter().enumerate() {
                 for b in words.iter().skip(i + 1) {
@@ -1191,16 +1414,17 @@ mod tests {
                 }
             }
         }
-        assert!(game.wave().number >= 4, "the run should have progressed");
+        assert!(game.level() >= 8, "the run should have progressed");
+        assert!(game.progress().bosses_seen >= 1);
     }
 
     #[test]
     fn same_seed_and_inputs_give_the_same_run() {
         let play = |seed| {
             let mut game = Game::new(bank(), seed);
-            for step in 0..2000u32 {
-                game.update(1.0 / 30.0);
-                if step % 3 == 0 {
+            for step in 0..4000u32 {
+                game.tick();
+                if step.is_multiple_of(6) {
                     let next = game
                         .enemies()
                         .first()
@@ -1218,28 +1442,26 @@ mod tests {
 
     #[test]
     fn a_tiny_word_list_neither_panics_nor_stalls() {
-        let tiny = WordBank::parse("[easy]\nab\n[medium]\nabc\n[hard]\nabcd\n").expect("valid");
+        let tiny = WordBank::parse("[easy]\nab\n[medium]\nabc\n[hard]\nabcd\n[medical]\nabcde\n")
+            .expect("valid");
         let mut game = Game::new(tiny, 5);
-        game.player.max_hp = i32::MAX;
-        game.player.hp = i32::MAX;
-        let mut steps = 0u32;
-        while game.phase() == Phase::Playing && steps < 400_000 {
-            game.update(0.05);
-            // Type whatever the oldest enemy wants.
-            let next = game
-                .enemies()
-                .first()
-                .and_then(|e| e.word.chars().nth(game.typed().chars().count()));
-            if let Some(c) = next {
-                game.handle_input(Input::Char(c));
+        // Type whatever the oldest thing on the field wants, forever. With
+        // one word per tier everything clashes, yet the run must still go
+        // through levels and bosses and, eventually, end.
+        while game.phase() == Phase::Playing && game.ticks() < 60 * 60 * 40 {
+            game.tick();
+            if game.ticks().is_multiple_of(4) {
+                let next = game
+                    .enemies()
+                    .first()
+                    .and_then(|e| e.word.chars().nth(game.typed().chars().count()));
+                if let Some(c) = next {
+                    game.handle_input(Input::Char(c));
+                }
             }
-            steps += 1;
         }
-        assert_eq!(
-            game.phase(),
-            Phase::Won,
-            "stalled on wave {:?}",
-            game.wave()
-        );
+        assert!(game.level() >= 5, "stalled at level {}", game.level());
+        assert!(game.progress().bosses_seen >= 1);
+        assert_eq!(game.phase(), Phase::Lost, "the ramp must end every run");
     }
 }

@@ -52,6 +52,9 @@ pub enum WordListError {
     },
     /// A tier ended up with no words at all.
     EmptyTier { tier: Difficulty },
+    /// No medical words were given and every built-in one is already used as
+    /// an enemy word.
+    NoMedicalWords,
 }
 
 impl WordListError {
@@ -63,7 +66,7 @@ impl WordListError {
             | WordListError::UnknownSection { line, .. }
             | WordListError::InvalidWord { line, .. }
             | WordListError::DuplicateWord { line, .. } => Some(*line),
-            WordListError::EmptyTier { .. } => None,
+            WordListError::EmptyTier { .. } | WordListError::NoMedicalWords => None,
         }
     }
 }
@@ -73,7 +76,7 @@ impl fmt::Display for WordListError {
         match self {
             WordListError::WordOutsideSection { line, word } => write!(
                 f,
-                "line {line}: word \"{word}\" appears before any [easy], [medium] or [hard] header"
+                "line {line}: word \"{word}\" appears before any [easy], [medium], [hard] or [medical] header"
             ),
             WordListError::MalformedHeader { line, text } => write!(
                 f,
@@ -81,7 +84,7 @@ impl fmt::Display for WordListError {
             ),
             WordListError::UnknownSection { line, name } => write!(
                 f,
-                "line {line}: unknown tier \"{name}\" (expected easy, medium or hard)"
+                "line {line}: unknown section \"{name}\" (expected easy, medium, hard or medical)"
             ),
             WordListError::InvalidWord { line, word, reason } => {
                 write!(f, "line {line}: invalid word \"{word}\": {reason}")
@@ -96,6 +99,9 @@ impl fmt::Display for WordListError {
             ),
             WordListError::EmptyTier { tier } => {
                 write!(f, "the [{}] tier has no words", tier.name())
+            }
+            WordListError::NoMedicalWords => {
+                write!(f, "no [medical] words are left: add a [medical] section")
             }
         }
     }

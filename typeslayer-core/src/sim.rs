@@ -8,7 +8,7 @@
 use rand::RngExt;
 
 use crate::balance::TICK_SECONDS;
-use crate::enemy::{Enemy, EnemyId};
+use crate::enemy::{Enemy, EnemyId, EnemyKind};
 use crate::game::{Game, Input, Phase, Stats};
 use crate::words::WordBank;
 use crate::{GameRng, seeded_rng};
@@ -90,10 +90,11 @@ impl Bot {
 
     fn decide(&mut self, game: &Game) -> Option<Action> {
         let typed = game.typed();
+        let hurt = game.player().hp < game.player().max_hp;
         let most_urgent = game
             .enemies()
             .iter()
-            .min_by(|a, b| a.eta().total_cmp(&b.eta()))?;
+            .min_by(|a, b| urgency(a, hurt).total_cmp(&urgency(b, hurt)))?;
         let current = self
             .target
             .and_then(|id| game.enemies().iter().find(|e| e.id == id));
@@ -138,14 +139,26 @@ impl Bot {
     }
 }
 
+/// How soon the bot wants to deal with something: lower is sooner. Enemies
+/// rank by time to arrival. When hurt, a Medic is treated as more pressing
+/// than its distance suggests, since it is worth more than one enemy's
+/// damage; at full health it is typed only when nothing else needs attention.
+fn urgency(enemy: &Enemy, hurt: bool) -> f32 {
+    match (enemy.kind, hurt) {
+        (EnemyKind::Medic, true) => enemy.eta() * 0.6,
+        (EnemyKind::Medic, false) => enemy.eta() + 1.0e6,
+        _ => enemy.eta(),
+    }
+}
+
 /// How a simulated run ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RunReport {
     pub seed: u64,
     /// `Playing` if the time limit ran out first.
     pub outcome: Phase,
-    /// The wave the run ended on.
-    pub wave: u32,
+    /// The level the run ended on.
+    pub level: u32,
     pub hp: i32,
     pub stats: Stats,
 }
@@ -164,7 +177,7 @@ pub fn simulate(bank: &WordBank, seed: u64, profile: BotProfile, limit_seconds: 
     RunReport {
         seed,
         outcome: game.phase(),
-        wave: game.wave().number,
+        level: game.level(),
         hp: game.player().hp,
         stats: *game.stats(),
     }

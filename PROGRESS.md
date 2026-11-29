@@ -4,12 +4,28 @@ Read this and DECISIONS.md first when resuming.
 
 ## Status
 
-Finished. `cargo run --release -p frontend` plays a complete game from the
-title screen to game over or victory. `cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets -- -D warnings` and
-`cargo test --workspace` all pass (92 tests, 1 ignored screen gallery).
+The single-player game is complete and playable (`cargo run --release -p
+frontend`). Two things have happened since the first finished version:
 
-The work was done on the `finish-game` branch and fast-forwarded into `main`.
+1. **Gameplay v2** (done): no rounds, endless run with rising difficulty,
+   levels every 30 s that raise max HP, Medics carrying healing words,
+   recurring bosses. See "Gameplay v2" in DECISIONS.md.
+2. **Online leaderboard** (in progress, branch `leaderboard`). See "Online
+   leaderboard" in DECISIONS.md for the design.
+
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
+warnings` and `cargo test --workspace` all pass.
+
+### Leaderboard progress
+
+- [x] Core: fixed 60 Hz tick, input recording, `replay::verify`.
+- [x] `typeslayer-wasm`: the verifier as a WebAssembly module.
+- [ ] Firebase Cloud Functions: register / recover name, daily seed, submit,
+  top scores. Firestore rules.
+- [ ] Game: HTTP client, local profiles, daily run mode.
+- [ ] Game: name entry, switch player and leaderboard screens.
+- [ ] End-to-end test against a local server.
+- [ ] Firebase setup guide for the author (create project, paid plan, deploy).
 
 ## Done
 
@@ -34,11 +50,12 @@ The work was done on the `finish-game` branch and fast-forwarded into `main`.
 
 ## Next
 
-Nothing outstanding from the brief. Ideas that were deliberately left out:
+Finish the leaderboard list above. Ideas deliberately left out so far:
 
-- Between-wave upgrades or a shop.
+- Upgrades or a shop.
 - Pausing automatically when the terminal loses focus.
 - Sound.
+- Prebuilt downloads per operating system for itch.io.
 
 ## Known issues and unverified points
 
