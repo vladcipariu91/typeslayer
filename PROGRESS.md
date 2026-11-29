@@ -15,9 +15,11 @@ Read this and DECISIONS.md first when resuming.
   accuracy. Steps 2 and 3 were written together and share one commit.
 - [x] `sim` module: a bot typist for headless runs.
 
+- [x] Step 4: 36 core unit tests plus `typeslayer-core/tests/full_run.rs`
+  (seeded win, seeded loss, reproducibility, garbage-input fuzz).
+
 ## Next
 
-- [ ] Step 4: core unit tests and headless full-run tests (win and loss).
 - [ ] Step 5: ratatui frontend and TestBackend render tests.
 - [ ] Step 6: balance pass with the headless simulation.
 - [ ] Step 7: README.

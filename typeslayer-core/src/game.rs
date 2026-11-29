@@ -656,3 +656,525 @@ impl Game {
         self.events.push(event);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bank() -> WordBank {
+        WordBank::builtin().expect("built-in word list")
+    }
+
+    /// A game whose wave spawner stays out of the way.
+    fn quiet_game() -> Game {
+        let mut game = Game::new(bank(), 1);
+        game.wave_state = WaveState::Intermission { remaining: 1.0e9 };
+        game
+    }
+
+    fn put(game: &mut Game, kind: EnemyKind, word: &str, distance: f32) -> EnemyId {
+        let id = EnemyId(game.next_id);
+        game.next_id += 1;
+        game.enemies.push(Enemy {
+            id,
+            kind,
+            word: word.to_string(),
+            lane: 0.5,
+            distance,
+            words_left: if kind == EnemyKind::Boss {
+                BOSS_WORDS
+            } else {
+                1
+            },
+            speed: 0.1,
+            age: 0.0,
+            minion_timer: BOSS_MINION_INTERVAL,
+        });
+        id
+    }
+
+    fn type_str(game: &mut Game, text: &str) {
+        for c in text.chars() {
+            game.handle_input(Input::Char(c));
+        }
+    }
+
+    fn run(game: &mut Game, seconds: f32) {
+        let steps = (seconds / 0.05).round() as u32;
+        for _ in 0..steps {
+            game.update(0.05);
+        }
+    }
+
+    #[test]
+    fn new_game_waits_for_the_first_wave() {
+        let game = Game::new(bank(), 42);
+        assert_eq!(game.phase(), Phase::Playing);
+        assert_eq!(game.seed(), 42);
+        assert_eq!(game.player().hp, PLAYER_MAX_HP);
+        assert!(game.enemies().is_empty());
+        assert_eq!(game.typed(), "");
+        let wave = game.wave();
+        assert_eq!(
+            (wave.number, wave.total, wave.boss),
+            (1, TOTAL_WAVES, false)
+        );
+        assert_eq!(wave.intermission, Some(FIRST_WAVE_DELAY));
+    }
+
+    #[test]
+    fn first_wave_starts_and_spawns_after_the_delay() {
+        let mut game = Game::new(bank(), 42);
+        run(&mut game, FIRST_WAVE_DELAY - 0.2);
+        assert!(game.enemies().is_empty());
+        run(&mut game, 0.5);
+        assert_eq!(game.enemies().len(), 1);
+        let events = game.drain_events();
+        assert!(events.contains(&GameEvent::WaveStarted {
+            wave: 1,
+            boss: false
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, GameEvent::EnemySpawned { .. }))
+        );
+        assert!(game.drain_events().is_empty());
+        let wave = game.wave();
+        assert_eq!(wave.intermission, None);
+        assert_eq!(wave.remaining_spawns, waves::plan(1).count - 1);
+        let enemy = &game.enemies()[0];
+        assert_eq!(enemy.kind, EnemyKind::Grunt);
+        assert!(enemy.distance > 0.9 && enemy.eta().is_finite());
+    }
+
+    #[test]
+    fn correct_letters_build_a_prefix_and_wrong_ones_are_rejected() {
+        let mut game = quiet_game();
+        put(&mut game, EnemyKind::Grunt, "house", 0.8);
+        put(&mut game, EnemyKind::Grunt, "cat", 0.8);
+        game.stats.combo = 3;
+
+        type_str(&mut game, "ho");
+        assert_eq!(game.typed(), "ho");
+        assert_eq!(game.stats().combo, 3);
+
+        game.handle_input(Input::Char('x'));
+        assert_eq!(
+            game.typed(),
+            "ho",
+            "a wrong letter must not enter the buffer"
+        );
+        assert_eq!(game.stats().combo, 0);
+        assert_eq!(game.stats().keystrokes, 3);
+        assert_eq!(game.stats().correct_keystrokes, 2);
+        assert!(
+            game.drain_events()
+                .contains(&GameEvent::Mistake { typed: 'x' })
+        );
+
+        // 'c' starts "cat" but "hoc" matches nothing.
+        game.handle_input(Input::Char('c'));
+        assert_eq!(game.typed(), "ho");
+    }
+
+    #[test]
+    fn completing_a_word_kills_scores_and_builds_combo() {
+        let mut game = quiet_game();
+        let id = put(&mut game, EnemyKind::Grunt, "cat", 0.6);
+        put(&mut game, EnemyKind::Runner, "dog", 0.9);
+
+        type_str(&mut game, "cat");
+        assert_eq!(game.typed(), "");
+        assert_eq!(game.enemies().len(), 1);
+        assert_eq!(game.stats().kills, 1);
+        assert_eq!(game.stats().combo, 1);
+        // 3 letters * 10 per letter * 1.05 combo multiplier.
+        assert_eq!(game.stats().score, 31);
+        assert!(game.drain_events().iter().any(|e| matches!(
+            e,
+            GameEvent::EnemyKilled { id: killed, kind: EnemyKind::Grunt, points: 31, .. } if *killed == id
+        )));
+
+        type_str(&mut game, "dog");
+        assert_eq!(game.stats().combo, 2);
+        assert_eq!(game.stats().max_combo, 2);
+        // 3 letters * 14 per letter * 1.10.
+        assert_eq!(game.stats().score, 31 + 46);
+    }
+
+    #[test]
+    fn combo_multiplier_is_capped() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.combo_multiplier(), 1.0);
+        stats.combo = COMBO_CAP * 5;
+        assert_eq!(
+            stats.combo_multiplier(),
+            1.0 + COMBO_CAP as f32 * COMBO_STEP
+        );
+
+        let mut game = quiet_game();
+        game.stats.combo = 1000;
+        put(&mut game, EnemyKind::Grunt, "cat", 0.5);
+        type_str(&mut game, "cat");
+        assert_eq!(
+            game.stats().score,
+            3 * 10 * (20 + u64::from(COMBO_CAP)) / 20
+        );
+    }
+
+    #[test]
+    fn backspace_and_clear_edit_the_buffer() {
+        let mut game = quiet_game();
+        put(&mut game, EnemyKind::Grunt, "house", 0.8);
+        type_str(&mut game, "hou");
+        game.handle_input(Input::Backspace);
+        assert_eq!(game.typed(), "ho");
+        game.handle_input(Input::Clear);
+        assert_eq!(game.typed(), "");
+        game.handle_input(Input::Backspace);
+        assert_eq!(game.typed(), "");
+        // Editing keys are not typing: they do not touch accuracy.
+        assert_eq!(game.stats().keystrokes, 3);
+    }
+
+    #[test]
+    fn case_is_folded_and_non_letters_are_ignored() {
+        let mut game = quiet_game();
+        put(&mut game, EnemyKind::Grunt, "cat", 0.8);
+        for c in [' ', '1', '-', '\n', 'é', '\u{1f600}', '\0'] {
+            game.handle_input(Input::Char(c));
+        }
+        assert_eq!(game.stats().keystrokes, 0);
+        type_str(&mut game, "CaT");
+        assert_eq!(game.stats().kills, 1);
+    }
+
+    #[test]
+    fn typing_at_an_empty_field_costs_nothing() {
+        let mut game = quiet_game();
+        type_str(&mut game, "hello");
+        assert_eq!(game.typed(), "");
+        assert_eq!(game.stats().keystrokes, 0);
+        assert_eq!(game.stats().accuracy(), 1.0);
+        assert!(game.drain_events().is_empty());
+    }
+
+    #[test]
+    fn duplicate_words_hit_the_closest_enemy() {
+        let mut game = quiet_game();
+        let far = put(&mut game, EnemyKind::Grunt, "cat", 0.9);
+        let near = put(&mut game, EnemyKind::Grunt, "cat", 0.2);
+        type_str(&mut game, "cat");
+        assert_eq!(game.enemies().len(), 1);
+        assert_eq!(game.enemies()[0].id, far);
+        assert_ne!(game.enemies()[0].id, near);
+    }
+
+    #[test]
+    fn an_arriving_enemy_hurts_and_breaks_the_combo() {
+        let mut game = quiet_game();
+        put(&mut game, EnemyKind::Brute, "elephant", 0.001);
+        put(&mut game, EnemyKind::Grunt, "cat", 0.9);
+        game.stats.combo = 7;
+        type_str(&mut game, "ele");
+
+        game.update(0.05);
+        assert_eq!(game.player().hp, PLAYER_MAX_HP - EnemyKind::Brute.damage());
+        assert_eq!(game.stats().damage_taken, EnemyKind::Brute.damage());
+        assert_eq!(game.stats().combo, 0);
+        assert_eq!(game.enemies().len(), 1);
+        assert_eq!(
+            game.typed(),
+            "",
+            "the prefix aimed at a gone enemy is dropped"
+        );
+        assert!(game.drain_events().iter().any(|e| matches!(
+            e,
+            GameEvent::PlayerHit {
+                kind: EnemyKind::Brute,
+                damage: 20,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn running_out_of_health_ends_the_run_for_good() {
+        let mut game = quiet_game();
+        game.player.hp = 5;
+        put(&mut game, EnemyKind::Grunt, "cat", 0.001);
+        put(&mut game, EnemyKind::Grunt, "dog", 0.9);
+        game.update(0.05);
+        assert_eq!(game.phase(), Phase::Lost);
+        assert_eq!(game.player().hp, 0);
+        assert_eq!(game.drain_events().last(), Some(&GameEvent::Lost));
+
+        let before = (game.stats, game.enemies.clone());
+        type_str(&mut game, "dog");
+        game.update(0.05);
+        assert_eq!((game.stats, game.enemies.clone()), before);
+        assert!(game.drain_events().is_empty());
+    }
+
+    #[test]
+    fn bad_time_steps_are_ignored_and_long_ones_clamped() {
+        let mut game = quiet_game();
+        put(&mut game, EnemyKind::Grunt, "cat", 0.9);
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
+            game.update(dt);
+        }
+        assert_eq!(game.stats().elapsed, 0.0);
+        assert_eq!(game.enemies()[0].distance, 0.9);
+
+        game.update(60.0);
+        assert_eq!(game.stats().elapsed, MAX_STEP);
+        assert!(game.enemies()[0].distance > 0.88);
+    }
+
+    #[test]
+    fn a_splitter_leaves_two_shards() {
+        let mut game = quiet_game();
+        put(&mut game, EnemyKind::Splitter, "garden", 0.5);
+        type_str(&mut game, "garden");
+        let shards: Vec<_> = game.enemies().iter().collect();
+        assert_eq!(shards.len(), 2);
+        assert!(shards.iter().all(|e| e.kind == EnemyKind::Shard));
+        assert!(shards.iter().all(|e| e.distance > 0.5));
+        assert!(shards[0].lane < 0.5 && shards[1].lane > 0.5);
+        assert_ne!(shards[0].word, shards[1].word);
+        assert_eq!(game.stats().kills, 1);
+    }
+
+    #[test]
+    fn kinds_move_differently() {
+        let travelled = |kind, seconds| {
+            let mut game = quiet_game();
+            put(&mut game, kind, "zzzz", 1.0);
+            run(&mut game, seconds);
+            1.0 - game.enemies()[0].distance
+        };
+        let grunt = travelled(EnemyKind::Grunt, 1.0);
+        assert!(travelled(EnemyKind::Runner, 1.0) > grunt * 1.5);
+        assert!(travelled(EnemyKind::Brute, 1.0) < grunt * 0.7);
+
+        // A Lurker creeps, then lunges.
+        let creep = travelled(EnemyKind::Lurker, 1.4);
+        let with_lunge = travelled(EnemyKind::Lurker, 2.4);
+        assert!(creep < grunt * 0.4, "creep {creep} vs grunt {grunt}");
+        assert!(with_lunge - creep > grunt * 1.5);
+        for kind in EnemyKind::ALL {
+            assert!(kind.mean_speed_factor() > 0.0, "{}", kind.name());
+            assert!(kind.damage() > 0 && kind.score_per_letter() > 0);
+        }
+    }
+
+    #[test]
+    fn the_boss_takes_every_word_and_then_the_run_is_won() {
+        let mut game = quiet_game();
+        game.wave = TOTAL_WAVES;
+        game.wave_state = WaveState::Intermission { remaining: 0.01 };
+        game.update(0.05);
+        assert!(game.wave().boss);
+        assert!(game.drain_events().contains(&GameEvent::WaveStarted {
+            wave: TOTAL_WAVES,
+            boss: true
+        }));
+        assert_eq!(game.enemies().len(), 1);
+        assert_eq!(game.enemies()[0].kind, EnemyKind::Boss);
+        assert_eq!(game.enemies()[0].words_left, BOSS_WORDS);
+
+        game.enemies[0].distance = 0.5;
+        let first = game.enemies()[0].word.clone();
+        type_str(&mut game, &first);
+        let boss = &game.enemies()[0];
+        assert_eq!(boss.words_left, BOSS_WORDS - 1);
+        assert_ne!(boss.word, first);
+        assert!((boss.distance - (0.5 + BOSS_KNOCKBACK)).abs() < 1e-6);
+        assert_eq!(game.stats().kills, 0);
+        assert!(game.drain_events().iter().any(
+            |e| matches!(e, GameEvent::BossDamaged { words_left, .. } if *words_left == BOSS_WORDS - 1)
+        ));
+
+        for _ in 1..BOSS_WORDS {
+            assert_eq!(game.phase(), Phase::Playing);
+            let word = game.enemies()[0].word.clone();
+            type_str(&mut game, &word);
+        }
+        assert_eq!(game.phase(), Phase::Won);
+        assert!(game.enemies().is_empty());
+        assert!(game.stats().score > BOSS_BONUS);
+        assert_eq!(game.drain_events().last(), Some(&GameEvent::Won));
+    }
+
+    #[test]
+    fn the_boss_summons_a_limited_number_of_minions() {
+        let mut game = quiet_game();
+        game.wave = TOTAL_WAVES;
+        game.wave_state = WaveState::Active {
+            to_spawn: 0,
+            spawn_timer: 0.0,
+        };
+        put(&mut game, EnemyKind::Boss, "labyrinth", 1.0);
+        game.enemies[0].speed = 0.0;
+        // Freeze minions in place so none arrive during the test.
+        for _ in 0..(BOSS_MINION_INTERVAL as u32 * 12) {
+            run(&mut game, 1.0);
+            for enemy in &mut game.enemies {
+                enemy.distance = 1.0;
+            }
+        }
+        let minions = game
+            .enemies()
+            .iter()
+            .filter(|e| e.kind != EnemyKind::Boss)
+            .count();
+        assert_eq!(minions, BOSS_MAX_MINIONS);
+        assert_eq!(game.phase(), Phase::Playing);
+    }
+
+    #[test]
+    fn the_boss_arriving_is_fatal_at_any_health() {
+        let mut game = quiet_game();
+        game.player.max_hp = 500;
+        game.player.hp = 500;
+        put(&mut game, EnemyKind::Boss, "labyrinth", 0.0001);
+        game.update(0.05);
+        assert_eq!(game.phase(), Phase::Lost);
+        assert_eq!(game.player().hp, 0);
+    }
+
+    #[test]
+    fn clearing_a_wave_heals_pays_and_queues_the_next() {
+        let mut game = quiet_game();
+        game.player.hp = 95;
+        game.wave = 3;
+        game.wave_state = WaveState::Active {
+            to_spawn: 0,
+            spawn_timer: 0.0,
+        };
+        put(&mut game, EnemyKind::Grunt, "cat", 0.5);
+        game.update(0.05);
+        assert_eq!(game.wave().number, 3, "not clear while an enemy lives");
+
+        type_str(&mut game, "cat");
+        let score = game.stats().score;
+        game.update(0.05);
+        assert_eq!(game.player().hp, PLAYER_MAX_HP, "healing stops at max");
+        assert_eq!(game.stats().score, score + 3 * WAVE_BONUS);
+        assert_eq!(game.stats().waves_cleared, 1);
+        let wave = game.wave();
+        assert_eq!(wave.number, 4);
+        assert!(wave.intermission.is_some());
+        assert!(game.drain_events().contains(&GameEvent::WaveCleared {
+            wave: 3,
+            bonus: 3 * WAVE_BONUS,
+            healed: 5
+        }));
+    }
+
+    #[test]
+    fn stats_report_wpm_and_accuracy() {
+        let stats = Stats {
+            keystrokes: 100,
+            correct_keystrokes: 90,
+            active_time: 30.0,
+            ..Stats::default()
+        };
+        assert!((stats.accuracy() - 0.9).abs() < 1e-6);
+        // 90 keys = 18 words in half a minute.
+        assert!((stats.wpm() - 36.0).abs() < 1e-3);
+        assert_eq!(Stats::default().wpm(), 0.0);
+        assert_eq!(Stats::default().accuracy(), 1.0);
+    }
+
+    #[test]
+    fn only_time_with_enemies_counts_towards_wpm() {
+        let mut game = quiet_game();
+        run(&mut game, 1.0);
+        assert_eq!(game.stats().active_time, 0.0);
+        put(&mut game, EnemyKind::Grunt, "cat", 0.9);
+        run(&mut game, 1.0);
+        assert!((game.stats().active_time - 1.0).abs() < 1e-3);
+        assert!((game.stats().elapsed - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn undrained_events_are_capped() {
+        let mut game = quiet_game();
+        put(&mut game, EnemyKind::Grunt, "cat", 0.9);
+        for _ in 0..(MAX_PENDING_EVENTS * 2) {
+            game.handle_input(Input::Char('x'));
+        }
+        assert_eq!(game.drain_events().len(), MAX_PENDING_EVENTS);
+    }
+
+    #[test]
+    fn live_words_never_shadow_each_other() {
+        let mut game = Game::new(bank(), 99);
+        game.player.max_hp = i32::MAX;
+        game.player.hp = i32::MAX;
+        for _ in 0..(120 * 20) {
+            game.update(0.05);
+            let words: Vec<&str> = game.enemies().iter().map(|e| e.word.as_str()).collect();
+            for (i, a) in words.iter().enumerate() {
+                for b in words.iter().skip(i + 1) {
+                    assert!(
+                        !a.starts_with(b) && !b.starts_with(a),
+                        "{a} and {b} are ambiguous"
+                    );
+                }
+            }
+        }
+        assert!(game.wave().number >= 4, "the run should have progressed");
+    }
+
+    #[test]
+    fn same_seed_and_inputs_give_the_same_run() {
+        let play = |seed| {
+            let mut game = Game::new(bank(), seed);
+            for step in 0..2000u32 {
+                game.update(1.0 / 30.0);
+                if step % 3 == 0 {
+                    let next = game
+                        .enemies()
+                        .first()
+                        .and_then(|e| e.word.chars().nth(game.typed().chars().count()));
+                    if let Some(c) = next {
+                        game.handle_input(Input::Char(c));
+                    }
+                }
+            }
+            (*game.stats(), game.enemies().to_vec(), game.player())
+        };
+        assert_eq!(play(7), play(7));
+        assert_ne!(play(7), play(8));
+    }
+
+    #[test]
+    fn a_tiny_word_list_neither_panics_nor_stalls() {
+        let tiny = WordBank::parse("[easy]\nab\n[medium]\nabc\n[hard]\nabcd\n").expect("valid");
+        let mut game = Game::new(tiny, 5);
+        game.player.max_hp = i32::MAX;
+        game.player.hp = i32::MAX;
+        let mut steps = 0u32;
+        while game.phase() == Phase::Playing && steps < 400_000 {
+            game.update(0.05);
+            // Type whatever the oldest enemy wants.
+            let next = game
+                .enemies()
+                .first()
+                .and_then(|e| e.word.chars().nth(game.typed().chars().count()));
+            if let Some(c) = next {
+                game.handle_input(Input::Char(c));
+            }
+            steps += 1;
+        }
+        assert_eq!(
+            game.phase(),
+            Phase::Won,
+            "stalled on wave {:?}",
+            game.wave()
+        );
+    }
+}
