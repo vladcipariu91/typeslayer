@@ -1,0 +1,62 @@
+//! Every tuning number in one place.
+//!
+//! Distances are normalised: an enemy spawns at `1.0` and reaches the player
+//! at `0.0`. Speeds are in distance units per second.
+
+/// Player hit points at the start of a run.
+pub const PLAYER_MAX_HP: i32 = 100;
+/// Number of waves in a run; the last one is the boss.
+pub const TOTAL_WAVES: u32 = 10;
+/// Largest time step a single `update` will simulate. Longer frames are
+/// clamped, so a stalled frontend slows the game down instead of teleporting
+/// enemies onto the player.
+pub const MAX_STEP: f32 = 0.1;
+
+/// Quiet time before the first wave.
+pub const FIRST_WAVE_DELAY: f32 = 2.0;
+/// Quiet time between waves.
+pub const INTERMISSION: f32 = 3.0;
+/// Roughly how long a normal wave keeps spawning, in seconds.
+pub const WAVE_SPAWN_SECONDS: f32 = 24.0;
+/// Enemies in wave 1.
+pub const WAVE_BASE_COUNT: f32 = 10.0;
+/// Extra enemies per wave after the first.
+pub const WAVE_COUNT_STEP: f32 = 1.5;
+/// Seconds a Grunt needs to cross the field in wave 1.
+pub const WAVE_BASE_TRAVEL: f32 = 13.0;
+/// Travel time removed per wave after the first.
+pub const WAVE_TRAVEL_STEP: f32 = 0.6;
+/// Spawn intervals are multiplied by a random factor in this range.
+pub const SPAWN_JITTER: (f32, f32) = (0.7, 1.3);
+
+/// Hit points restored when a wave is cleared.
+pub const WAVE_HEAL: i32 = 10;
+/// Score for clearing wave `n` is `n * WAVE_BONUS`.
+pub const WAVE_BONUS: u64 = 250;
+/// Score for killing the boss.
+pub const BOSS_BONUS: u64 = 5000;
+
+/// Words the boss must be hit with before it dies.
+pub const BOSS_WORDS: u32 = 10;
+/// Boss advance speed.
+pub const BOSS_SPEED: f32 = 1.0 / 80.0;
+/// Distance the boss is pushed back by each word.
+pub const BOSS_KNOCKBACK: f32 = 0.04;
+/// Seconds between boss minion spawns.
+pub const BOSS_MINION_INTERVAL: f32 = 4.0;
+/// The boss stops summoning while this many minions are alive.
+pub const BOSS_MAX_MINIONS: usize = 3;
+/// Minion speed relative to a late-wave Grunt.
+pub const BOSS_MINION_SPEED: f32 = 0.8;
+
+/// Each kill in a row adds this much to the score multiplier...
+pub const COMBO_STEP: f32 = 0.05;
+/// ...until the combo reaches this many kills.
+pub const COMBO_CAP: u32 = 40;
+
+/// How many random draws `pick_word` makes before settling for a fallback.
+pub const WORD_PICK_ATTEMPTS: u32 = 24;
+/// How many recently used words are kept out of rotation.
+pub const RECENT_WORDS: usize = 40;
+/// Undrained events are capped at this many; the oldest are dropped first.
+pub const MAX_PENDING_EVENTS: usize = 512;
