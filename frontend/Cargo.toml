@@ -2,7 +2,17 @@
 name = "frontend"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal frontend for Typeslayer."
+
+[lib]
+name = "frontend"
+path = "src/lib.rs"
+
+[[bin]]
+name = "typeslayer"
+path = "src/main.rs"
 
 [dependencies]
-ratatui = "0.30.2"
+# crossterm comes in through ratatui's re-export, so the versions always match.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 typeslayer-core = { path = "../typeslayer-core" }

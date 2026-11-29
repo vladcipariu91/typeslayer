@@ -18,14 +18,19 @@ Read this and DECISIONS.md first when resuming.
 - [x] Step 4: 36 core unit tests plus `typeslayer-core/tests/full_run.rs`
   (seeded win, seeded loss, reproducibility, garbage-input fuzz).
 
+- [x] Step 5: ratatui frontend (`frontend` crate, binary `typeslayer`): title,
+  playing, pause, game-over and victory screens; typed-prefix highlighting;
+  high-score file; `--seed`, `--words`, `--scores`, `--no-scores`,
+  `--simulate`. Render tests on `TestBackend`, file and binary tests in
+  `frontend/tests/files.rs`. Also driven through a real pseudo-terminal by
+  hand: start, type, pause, quit, Ctrl+C, game over, tiny window, and a panic
+  inside the TUI all leave the terminal restored.
+
 ## Next
 
-- [ ] Step 5: ratatui frontend and TestBackend render tests.
 - [ ] Step 6: balance pass with the headless simulation.
 - [ ] Step 7: README.
 
 ## Known issues
 
-- The frontend is a placeholder that prints one simulated run; the real TUI
-  arrives in step 5.
 - Balance is untuned: a 60 WPM bot currently wins every run (step 6).
