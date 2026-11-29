@@ -7,13 +7,22 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use frontend::app::App;
+use std::sync::Arc;
+
+use frontend::app::{App, OnlineSetup};
 use frontend::cli::{self, Command, PlayOptions, ScoresOption, SimOptions, USAGE};
-use frontend::scores::{self, ScoreStore};
+use frontend::online::Online;
+use frontend::online::http::HttpApi;
+use frontend::online::profiles::ProfileStore;
+use frontend::scores::{self, ScoreStore, profiles_path};
 use frontend::{simulate, ui};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
 use typeslayer_core::WordBank;
+
+/// The leaderboard's address, compiled in from `frontend/api-url.txt`. Empty
+/// until a server has been deployed; the game is then offline-only.
+const BUILT_IN_API: &str = include_str!("../api-url.txt");
 
 /// Time between frames: 30 per second is plenty for a grid of characters.
 const FRAME: Duration = Duration::from_millis(33);
@@ -58,7 +67,8 @@ fn play(options: &PlayOptions) -> Result<(), String> {
         },
     };
     let seed = options.seed.unwrap_or_else(seed_from_clock);
-    let mut app = App::new(bank, seed, scores);
+    let setup = online_setup(options)?;
+    let mut app = App::new(bank, seed, scores, setup);
 
     // `try_init` also installs a panic hook that restores the terminal, so
     // even a bug cannot leave the shell in raw mode.
@@ -67,6 +77,32 @@ fn play(options: &PlayOptions) -> Result<(), String> {
     let result = run(&mut terminal, &mut app);
     ratatui::restore();
     result.map_err(|error| format!("terminal error: {error}"))
+}
+
+/// Works out whether this launch has a leaderboard, and where the player's
+/// names are kept.
+fn online_setup(options: &PlayOptions) -> Result<OnlineSetup, String> {
+    // Daily runs always use the built-in words: the server verifies with them.
+    let ranked_bank =
+        WordBank::builtin().map_err(|error| format!("built-in word list: {error}"))?;
+    if options.offline {
+        return Ok(OnlineSetup::offline(ranked_bank));
+    }
+    // TYPESLAYER_API overrides the address compiled into the binary, which is
+    // how a development build is pointed at a local server.
+    let address = std::env::var("TYPESLAYER_API").unwrap_or_else(|_| BUILT_IN_API.to_string());
+    let Some(api) = HttpApi::new(&address) else {
+        return Ok(OnlineSetup::offline(ranked_bank));
+    };
+    let profiles = match profiles_path(|name| std::env::var_os(name)) {
+        Some(path) => ProfileStore::open(path),
+        None => ProfileStore::in_memory(),
+    };
+    Ok(OnlineSetup {
+        online: Some(Online::new(Arc::new(api))),
+        profiles,
+        ranked_bank,
+    })
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {

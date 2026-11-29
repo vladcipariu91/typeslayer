@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod cli;
+pub mod online;
 pub mod scores;
 pub mod simulate;
 pub mod ui;

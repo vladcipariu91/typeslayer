@@ -9,7 +9,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use typeslayer_core::{Enemy, EnemyKind};
 
-use crate::app::{App, Screen};
+use crate::app::{App, MenuItem, PlayersItem, Screen, Submission};
+use crate::online::{Board, TopEntry};
 use crate::scores::ScoreEntry;
 
 /// Smallest terminal the game will draw in.
@@ -55,6 +56,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
             draw_pause(frame, area);
         }
         Screen::GameOver => draw_summary(frame, area, app),
+        Screen::Connecting => draw_connecting(frame, area),
+        Screen::NameEntry => draw_name_entry(frame, area, app),
+        Screen::Recover => draw_recover(frame, area, app),
+        Screen::ShowCode => draw_show_code(frame, area, app),
+        Screen::Players => draw_players(frame, area, app),
+        Screen::Leaderboard => draw_leaderboard(frame, area, app),
     }
 }
 
@@ -73,45 +80,85 @@ fn draw_too_small(frame: &mut Frame, area: Rect) {
 // ----- title ----------------------------------------------------------------
 
 fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
+    let menu = app.menu();
+    // Lines the page cannot do without: logo, a gap, the menu, a gap, keys.
+    let essential = LOGO.len() + 1 + menu.len() + 2;
+    let mut spare = usize::from(area.height.saturating_sub(2)).saturating_sub(essential);
+
     let mut lines: Vec<Line> = LOGO
         .iter()
         .map(|row| Line::styled(*row, Style::new().fg(Color::LightRed)))
         .collect();
     lines.push(Line::default());
-    lines.push(Line::from(
-        "Words march on you. Type them before they arrive.",
-    ));
-    lines.push(Line::styled(
-        "No rounds, no finish line: it gets harder until you fall.",
-        DIM,
-    ));
-    lines.push(Line::default());
 
-    let entries = app.scores().board().entries();
-    if entries.is_empty() {
-        lines.push(Line::styled("No high scores yet.", DIM));
-    } else {
-        lines.push(Line::styled(
-            "HIGH SCORES",
-            Style::new().add_modifier(Modifier::BOLD),
+    // Everything below is fitted in only as far as the terminal is tall.
+    if spare >= 3 {
+        lines.push(Line::from(
+            "Words march on you. Type them before they arrive.",
         ));
-        // Leave room for the logo and footer on short terminals.
-        let room = usize::from(area.height.saturating_sub(18)).clamp(1, entries.len());
-        for (rank, entry) in entries.iter().take(room).enumerate() {
-            lines.push(score_line(rank, entry, false));
-        }
-    }
-    if let Some(notice) = app.notice() {
+        lines.push(Line::styled(
+            "No rounds, no finish line: it gets harder until you fall.",
+            DIM,
+        ));
         lines.push(Line::default());
+        spare -= 3;
+    }
+    if let Some(notice) = app.notice()
+        && spare >= 2
+    {
         lines.push(Line::styled(
             notice.to_string(),
             Style::new().fg(Color::Red),
         ));
+        lines.push(Line::default());
+        spare -= 2;
+    }
+    let entries = app.scores().board().entries();
+    if spare >= 3 {
+        if entries.is_empty() {
+            lines.push(Line::styled("No high scores yet.", DIM));
+        } else {
+            lines.push(Line::styled(
+                "HIGH SCORES",
+                Style::new().add_modifier(Modifier::BOLD),
+            ));
+            for (rank, entry) in entries.iter().take(spare - 2).enumerate() {
+                lines.push(score_line(rank, entry, false));
+            }
+        }
+        lines.push(Line::default());
+    }
+
+    for (index, item) in menu.iter().enumerate() {
+        let label = match item {
+            MenuItem::Play => "Play".to_string(),
+            MenuItem::Daily => "Daily run (ranked)".to_string(),
+            MenuItem::Leaderboard => "Leaderboard".to_string(),
+            MenuItem::Player => match app.profiles().current() {
+                Some(profile) => format!("Player: {}", profile.name),
+                None => "Player: choose a name".to_string(),
+            },
+            MenuItem::Quit => "Quit".to_string(),
+        };
+        lines.push(menu_line(&label, index == app.menu_index()));
     }
     lines.push(Line::default());
-    lines.push(keys_line(&[("Enter", "start"), ("Esc", "quit")]));
+    lines.push(keys_line(&[
+        ("Up/Down", "move"),
+        ("Enter", "select"),
+        ("Esc", "quit"),
+    ]));
 
     draw_centered_page(frame, area, lines, Color::DarkGray);
+}
+
+/// One row of a menu. The selected row is marked without relying on colour.
+fn menu_line(label: &str, selected: bool) -> Line<'static> {
+    if selected {
+        Line::styled(format!("> {label} <"), KEY)
+    } else {
+        Line::from(format!("  {label}  "))
+    }
 }
 
 fn score_line(rank: usize, entry: &ScoreEntry, highlight: bool) -> Line<'static> {
@@ -200,6 +247,9 @@ fn draw_summary(frame: &mut Frame, area: Rect, app: &App) {
         )),
         None => lines.push(Line::styled("Not a high score this time.", DIM)),
     }
+    if let Some(date) = app.ranked_date() {
+        lines.push(submission_line(date, app.submission()));
+    }
     if let Some(notice) = app.notice() {
         lines.push(Line::styled(
             notice.to_string(),
@@ -214,6 +264,238 @@ fn draw_summary(frame: &mut Frame, area: Rect, app: &App) {
     ]));
 
     draw_centered_page(frame, area, lines, colour);
+}
+
+/// What the leaderboard made of a daily run.
+fn submission_line(date: &str, submission: &Submission) -> Line<'static> {
+    match submission {
+        Submission::NotRanked => Line::default(),
+        Submission::Sending => Line::styled(
+            format!("Daily run {date}: submitting to the leaderboard..."),
+            DIM,
+        ),
+        Submission::Accepted(result) if result.improved => Line::styled(
+            format!("Daily run {date}: #{} on the leaderboard", result.rank),
+            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+        ),
+        Submission::Accepted(result) => Line::from(format!(
+            "Daily run {date}: your best stays {} (#{})",
+            group_digits(result.best),
+            result.rank
+        )),
+        Submission::Failed(reason) => Line::styled(
+            format!("Not submitted: {reason}"),
+            Style::new().fg(Color::Red),
+        ),
+    }
+}
+
+// ----- online screens -------------------------------------------------------
+
+fn heading(text: &'static str) -> Line<'static> {
+    Line::styled(text, Style::new().add_modifier(Modifier::BOLD))
+}
+
+/// A labelled text field. The active one gets a marker and a cursor.
+fn field_line(label: &str, value: &str, active: bool) -> Line<'static> {
+    let marker = if active { "> " } else { "  " };
+    let cursor = if active { "_" } else { " " };
+    Line::from(vec![
+        Span::styled(format!("{marker}{label:<6}"), DIM),
+        Span::styled(format!("{value}{cursor}"), KEY),
+    ])
+}
+
+/// The line under a form: an error, a progress note, or nothing.
+fn form_status(app: &App, working: &'static str) -> Line<'static> {
+    if app.busy() {
+        Line::styled(working, DIM)
+    } else if let Some(error) = app.form_error() {
+        Line::styled(error.to_string(), Style::new().fg(Color::Red))
+    } else {
+        Line::default()
+    }
+}
+
+fn draw_connecting(frame: &mut Frame, area: Rect) {
+    let lines = vec![
+        Line::from("Asking the leaderboard for today's run..."),
+        Line::default(),
+        keys_line(&[("Esc", "cancel")]),
+    ];
+    draw_centered_page(frame, area, lines, Color::DarkGray);
+}
+
+fn draw_name_entry(frame: &mut Frame, area: Rect, app: &App) {
+    let lines = vec![
+        heading("CHOOSE A NAME"),
+        Line::default(),
+        Line::from("This is how you appear on the leaderboard."),
+        Line::styled("3 to 16 letters, digits or underscores.", DIM),
+        Line::default(),
+        field_line("Name", app.name_input(), true),
+        Line::default(),
+        form_status(app, "Checking that the name is free..."),
+        Line::default(),
+        keys_line(&[
+            ("Enter", "confirm"),
+            ("Tab", "I have a name"),
+            ("Esc", "back"),
+        ]),
+    ];
+    draw_centered_page(frame, area, lines, Color::DarkGray);
+}
+
+fn draw_recover(frame: &mut Frame, area: Rect, app: &App) {
+    let lines = vec![
+        heading("SIGN IN TO YOUR NAME"),
+        Line::default(),
+        Line::from("Enter the name and its recovery code."),
+        Line::styled("The code was shown when the name was created.", DIM),
+        Line::default(),
+        field_line("Name", app.name_input(), app.recover_field() == 0),
+        field_line("Code", app.code_input(), app.recover_field() == 1),
+        Line::default(),
+        form_status(app, "Checking..."),
+        Line::default(),
+        keys_line(&[("Enter", "next"), ("Tab", "other field"), ("Esc", "back")]),
+    ];
+    draw_centered_page(frame, area, lines, Color::DarkGray);
+}
+
+fn draw_show_code(frame: &mut Frame, area: Rect, app: &App) {
+    let (name, code) = app.shown_code().unwrap_or(("", ""));
+    let lines = vec![
+        heading("WRITE THIS DOWN"),
+        Line::default(),
+        Line::from(format!("Recovery code for {name}:")),
+        Line::default(),
+        Line::styled(
+            code.to_string(),
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
+        Line::default(),
+        Line::from("You need it to use this name on another computer."),
+        Line::styled(
+            "It is not shown again, but Player can issue a new one.",
+            DIM,
+        ),
+        Line::default(),
+        keys_line(&[("Enter", "continue")]),
+    ];
+    draw_centered_page(frame, area, lines, Color::Yellow);
+}
+
+fn draw_players(frame: &mut Frame, area: Rect, app: &App) {
+    let current = app.profiles().current().map(|p| p.name.clone());
+    let mut lines = vec![heading("PLAYERS ON THIS COMPUTER"), Line::default()];
+    for (index, item) in app.players_items().iter().enumerate() {
+        let label = match item {
+            PlayersItem::Select(position) => match app.profiles().players().get(*position) {
+                Some(profile) if Some(&profile.name) == current.as_ref() => {
+                    format!("{} (playing)", profile.name)
+                }
+                Some(profile) => profile.name.clone(),
+                None => String::new(),
+            },
+            PlayersItem::Add => "Add a new name".to_string(),
+            PlayersItem::Recover => "I already have a name".to_string(),
+            PlayersItem::NewCode => format!(
+                "New recovery code for {}",
+                current.as_deref().unwrap_or("this player")
+            ),
+            PlayersItem::Back => "Back".to_string(),
+        };
+        lines.push(menu_line(&label, index == app.players_index()));
+    }
+    lines.push(Line::default());
+    lines.push(form_status(app, "Asking for a new code..."));
+    lines.push(keys_line(&[
+        ("Up/Down", "move"),
+        ("Enter", "select"),
+        ("Esc", "back"),
+    ]));
+    draw_centered_page(frame, area, lines, Color::DarkGray);
+}
+
+fn top_line(entry: &TopEntry, mine: bool) -> Line<'static> {
+    let text = format!(
+        "{:>4}  {:<16} {:>10}   lvl {:>2}  {:>5}  {:>3} wpm  {:>3}%",
+        format!("#{}", entry.rank),
+        entry.name,
+        group_digits(entry.score),
+        entry.level,
+        clock(entry.seconds),
+        entry.wpm,
+        entry.accuracy,
+    );
+    if mine {
+        Line::styled(text, KEY)
+    } else {
+        Line::from(text)
+    }
+}
+
+fn draw_leaderboard(frame: &mut Frame, area: Rect, app: &App) {
+    let view = app.board();
+    let tab = |label: &'static str, board: Board| {
+        if view.board == board {
+            Span::styled(format!("[ {label} ]"), KEY)
+        } else {
+            Span::styled(format!("  {label}  "), DIM)
+        }
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("LEADERBOARD   ", Style::new().add_modifier(Modifier::BOLD)),
+            tab("Today", Board::Daily),
+            tab("All time", Board::AllTime),
+        ]),
+        Line::default(),
+    ];
+
+    let me = app.profiles().current().map(|p| p.name.as_str());
+    // Header, gap, the "you" line, a gap and the keys all need room too.
+    let room = usize::from(area.height.saturating_sub(2))
+        .saturating_sub(7)
+        .max(1);
+    match view.shown() {
+        None => lines.push(Line::styled("Loading...", DIM)),
+        Some(Err(reason)) => lines.push(Line::styled(reason.clone(), Style::new().fg(Color::Red))),
+        Some(Ok(top)) if top.entries.is_empty() => {
+            lines.push(Line::styled(
+                "Nobody has posted a run yet. Be the first.",
+                DIM,
+            ));
+        }
+        Some(Ok(top)) => {
+            for entry in top.entries.iter().take(room) {
+                let mine = me.is_some_and(|name| name.eq_ignore_ascii_case(&entry.name));
+                lines.push(top_line(entry, mine));
+            }
+            lines.push(Line::default());
+            match &top.me {
+                Some(mine) => lines.push(Line::styled(
+                    format!("You are #{} with {}", mine.rank, group_digits(mine.score)),
+                    KEY,
+                )),
+                None if me.is_some() => {
+                    lines.push(Line::styled("You are not on this board yet.", DIM));
+                }
+                None => lines.push(Line::styled("Play the daily run to get on the board.", DIM)),
+            }
+        }
+    }
+    if view.loading && view.shown().is_some() {
+        lines.push(Line::styled("Refreshing...", DIM));
+    }
+    lines.push(Line::default());
+    lines.push(keys_line(&[
+        ("Left/Right", "switch board"),
+        ("Enter", "refresh"),
+        ("Esc", "back"),
+    ]));
+    draw_centered_page(frame, area, lines, Color::DarkGray);
 }
 
 // ----- pause ----------------------------------------------------------------
@@ -304,6 +586,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
             clock(stats.elapsed.max(0.0) as u32)
         )),
         boss_tag,
+        if app.ranked_date().is_some() {
+            Span::styled("    DAILY", Style::new().fg(Color::Cyan))
+        } else {
+            Span::raw("")
+        },
     ]);
 
     let combo_style = if stats.combo >= 10 {
@@ -608,7 +895,12 @@ mod tests {
 
     fn app() -> App {
         let bank = WordBank::builtin().expect("built-in word list");
-        App::new(bank, 7, ScoreStore::in_memory())
+        App::new(
+            bank.clone(),
+            7,
+            ScoreStore::in_memory(),
+            crate::app::OnlineSetup::offline(bank),
+        )
     }
 
     fn press(app: &mut App, code: KeyCode) {
@@ -663,8 +955,12 @@ mod tests {
         let screen = text(&render(&app(), 80, 24));
         assert!(screen.contains(LOGO[2]), "{screen}");
         assert!(screen.contains("No high scores yet."));
-        assert!(screen.contains("Enter start"));
+        assert!(screen.contains("> Play <"), "{screen}");
+        assert!(screen.contains("  Quit  "));
+        assert!(screen.contains("Enter select"));
         assert!(screen.contains("Esc quit"));
+        // No leaderboard in this build, so no leaderboard entries.
+        assert!(!screen.contains("Daily run"));
     }
 
     #[test]
@@ -905,6 +1201,226 @@ mod tests {
                 (300, 20),
             ] {
                 render(a, width, height);
+            }
+        }
+    }
+
+    // ----- online screens ---------------------------------------------------
+
+    fn online_app() -> (App, crate::app::testing::FakeApi) {
+        use crate::online::Online;
+        use crate::online::profiles::ProfileStore;
+        let api = crate::app::testing::FakeApi::new();
+        let bank = WordBank::builtin().expect("built-in word list");
+        let setup = crate::app::OnlineSetup {
+            online: Some(Online::inline(std::sync::Arc::new(api.clone()))),
+            profiles: ProfileStore::in_memory(),
+            ranked_bank: bank.clone(),
+        };
+        (App::new(bank, 7, ScoreStore::in_memory(), setup), api)
+    }
+
+    /// Presses a key and lets the app handle whatever it provoked.
+    fn act(app: &mut App, code: KeyCode) {
+        press(app, code);
+        app.tick(0.001);
+    }
+
+    /// Moves the title selection to `item` and activates it.
+    fn choose(app: &mut App, item: MenuItem) {
+        assert_eq!(app.screen(), Screen::Title);
+        let position = app.menu().iter().position(|m| *m == item).expect("item");
+        while app.menu_index() != position {
+            act(app, KeyCode::Down);
+        }
+        act(app, KeyCode::Enter);
+    }
+
+    fn sign_in(app: &mut App, name: &str) {
+        choose(app, MenuItem::Daily);
+        assert_eq!(app.screen(), Screen::NameEntry);
+        for c in name.chars() {
+            act(app, KeyCode::Char(c));
+        }
+        act(app, KeyCode::Enter);
+        assert_eq!(app.screen(), Screen::ShowCode);
+    }
+
+    #[test]
+    fn online_title_lists_the_leaderboard_entries() {
+        let (a, _) = online_app();
+        let screen = text(&render(&a, 80, 24));
+        for label in [
+            "> Play <",
+            "Daily run (ranked)",
+            "Leaderboard",
+            "Player: choose a name",
+            "Quit",
+        ] {
+            assert!(screen.contains(label), "{label} missing:\n{screen}");
+        }
+        // Even at the smallest size the whole menu and the keys are visible.
+        let small = text(&render(&a, MIN_WIDTH, MIN_HEIGHT));
+        assert!(
+            small.contains("> Play <") && small.contains("Quit"),
+            "{small}"
+        );
+        assert!(small.contains("Enter select"), "{small}");
+    }
+
+    #[test]
+    fn name_entry_and_recovery_code_screens_render() {
+        let (mut a, _) = online_app();
+        choose(&mut a, MenuItem::Daily);
+        for c in "Vl".chars() {
+            act(&mut a, KeyCode::Char(c));
+        }
+        let screen = text(&render(&a, 80, 24));
+        assert!(screen.contains("CHOOSE A NAME"), "{screen}");
+        assert!(screen.contains("> Name  Vl_"), "{screen}");
+        act(&mut a, KeyCode::Enter);
+        let screen = text(&render(&a, 80, 24));
+        assert!(screen.contains("names are 3 to 16 characters"), "{screen}");
+
+        act(&mut a, KeyCode::Char('a'));
+        act(&mut a, KeyCode::Char('d'));
+        act(&mut a, KeyCode::Enter);
+        let screen = text(&render(&a, 80, 24));
+        assert!(screen.contains("WRITE THIS DOWN"), "{screen}");
+        assert!(screen.contains("Recovery code for Vlad:"), "{screen}");
+        assert!(screen.contains("CODE-VLAD"), "{screen}");
+
+        // Carrying on starts the daily run, marked as such in the header.
+        act(&mut a, KeyCode::Enter);
+        assert_eq!(a.screen(), Screen::Playing);
+        let screen = text(&render(&a, 80, 24));
+        assert!(screen.contains("DAILY"), "{screen}");
+    }
+
+    #[test]
+    fn recover_screen_marks_the_active_field() {
+        let (mut a, _) = online_app();
+        choose(&mut a, MenuItem::Daily);
+        for c in "vlad".chars() {
+            act(&mut a, KeyCode::Char(c));
+        }
+        act(&mut a, KeyCode::Tab);
+        for c in "ab-12".chars() {
+            act(&mut a, KeyCode::Char(c));
+        }
+        let screen = text(&render(&a, 80, 24));
+        assert!(screen.contains("SIGN IN TO YOUR NAME"), "{screen}");
+        assert!(screen.contains("  Name  vlad "), "{screen}");
+        assert!(screen.contains("> Code  AB-12_"), "{screen}");
+        act(&mut a, KeyCode::Enter);
+        let screen = text(&render(&a, 80, 24));
+        assert!(
+            screen.contains("That name and recovery code do not match"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn game_over_shows_what_the_leaderboard_said() {
+        let (mut a, api) = online_app();
+        sign_in(&mut a, "Vlad");
+        act(&mut a, KeyCode::Enter);
+        for frame in 0..(30 * 15) {
+            a.tick(1.0 / 30.0);
+            if frame % 20 == 0 {
+                let word = a
+                    .game()
+                    .enemies()
+                    .iter()
+                    .min_by(|x, y| x.eta().total_cmp(&y.eta()))
+                    .map(|e| e.word.clone());
+                if let Some(word) = word {
+                    type_word(&mut a, &word);
+                }
+            }
+        }
+        run(&mut a, 200.0);
+        assert_eq!(a.screen(), Screen::GameOver);
+        let screen = text(&render(&a, 80, 24));
+        assert!(
+            screen.contains("Daily run 2026-11-29: #1 on the leaderboard"),
+            "{screen}"
+        );
+        assert!(screen.contains("Enter play again"));
+
+        // Offline for the next one.
+        api.state().offline = true;
+        act(&mut a, KeyCode::Enter);
+        let screen = text(&render(&a, 80, 24));
+        assert_eq!(a.screen(), Screen::Title);
+        assert!(screen.contains("> Daily run (ranked) <"), "{screen}");
+        assert!(
+            screen.contains("Could not reach the leaderboard"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn players_and_leaderboard_screens_render() {
+        let (mut a, api) = online_app();
+        sign_in(&mut a, "Vlad");
+        act(&mut a, KeyCode::Enter);
+        act(&mut a, KeyCode::Tab);
+        act(&mut a, KeyCode::Esc);
+        // (That quit flag does not stop the app being drawn in a test.)
+
+        let (mut b, _) = online_app();
+        choose(&mut b, MenuItem::Player);
+        assert_eq!(b.screen(), Screen::Players);
+        let screen = text(&render(&b, 80, 24));
+        assert!(screen.contains("PLAYERS ON THIS COMPUTER"), "{screen}");
+        assert!(screen.contains("> Add a new name <"), "{screen}");
+        assert!(screen.contains("I already have a name"), "{screen}");
+        act(&mut b, KeyCode::Esc);
+
+        // An empty board, then one with entries.
+        choose(&mut b, MenuItem::Leaderboard);
+        assert_eq!(b.screen(), Screen::Leaderboard);
+        let screen = text(&render(&b, 80, 24));
+        assert!(screen.contains("LEADERBOARD"), "{screen}");
+        assert!(screen.contains("[ Today ]"), "{screen}");
+        assert!(screen.contains("Nobody has posted a run yet"), "{screen}");
+        drop(api);
+
+        let (mut c, server) = online_app();
+        for (index, name) in ["Speedy", "Ana"].iter().enumerate() {
+            server.state().scores.insert(
+                name.to_lowercase(),
+                crate::online::TopEntry {
+                    rank: 0,
+                    name: (*name).to_string(),
+                    score: 50_000 - 20_000 * index as u64,
+                    level: 12,
+                    seconds: 400,
+                    wpm: 90,
+                    accuracy: 97,
+                    date: "2026-11-29".into(),
+                },
+            );
+        }
+        choose(&mut c, MenuItem::Leaderboard);
+        let screen = text(&render(&c, 80, 24));
+        assert!(screen.contains("#1  Speedy"), "{screen}");
+        assert!(screen.contains("50,000"), "{screen}");
+        assert!(screen.contains("#2  Ana"), "{screen}");
+        assert!(screen.contains("6:40"), "{screen}");
+        assert!(
+            screen.contains("Play the daily run to get on the board."),
+            "{screen}"
+        );
+        act(&mut c, KeyCode::Right);
+        let screen = text(&render(&c, 80, 24));
+        assert!(screen.contains("[ All time ]"), "{screen}");
+
+        // Every online screen survives the smallest and odd sizes.
+        for app in [&b, &c] {
+            for (width, height) in [(MIN_WIDTH, MIN_HEIGHT), (61, 21), (200, 60), (10, 4)] {
+                render(app, width, height);
             }
         }
     }

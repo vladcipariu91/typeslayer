@@ -15,6 +15,7 @@ OPTIONS:
     --words <FILE>    Use a custom word list instead of the built-in one
     --scores <FILE>   Where to keep high scores (default: per-user data dir)
     --no-scores       Do not read or write a high-score file
+    --offline         Do not contact the leaderboard
     --simulate        Play bot runs headlessly and print balance figures
         --wpm <N>         Bot typing speed for --simulate (default 60)
         --accuracy <P>    Bot accuracy in percent for --simulate (default 95)
@@ -34,6 +35,8 @@ pub struct PlayOptions {
     pub seed: Option<u64>,
     pub words: Option<PathBuf>,
     pub scores: ScoresOption,
+    /// Never contact the leaderboard.
+    pub offline: bool,
 }
 
 /// Where high scores live.
@@ -131,6 +134,7 @@ where
             "-V" | "--version" => return Ok(Command::Version),
             "--simulate" => simulate = true,
             "--no-scores" => play.scores = ScoresOption::Disabled,
+            "--offline" => play.offline = true,
             "--seed" => play.seed = Some(number(value("--seed")?, "--seed", "a whole number")?),
             "--words" => play.words = Some(PathBuf::from(value("--words")?)),
             "--scores" => play.scores = ScoresOption::File(PathBuf::from(value("--scores")?)),
@@ -224,6 +228,7 @@ mod tests {
             seed: Some(42),
             words: Some(PathBuf::from("my words.txt")),
             scores: ScoresOption::File(PathBuf::from("s.txt")),
+            offline: false,
         });
         assert_eq!(
             parse_strs(&[
@@ -240,6 +245,10 @@ mod tests {
             parse_strs(&["--seed=42", "--words=my words.txt", "--scores=s.txt"]),
             Ok(expected)
         );
+        assert!(matches!(
+            parse_strs(&["--offline"]),
+            Ok(Command::Play(PlayOptions { offline: true, .. }))
+        ));
         assert!(matches!(
             parse_strs(&["--no-scores"]),
             Ok(Command::Play(PlayOptions {

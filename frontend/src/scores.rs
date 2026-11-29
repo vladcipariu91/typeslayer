@@ -201,21 +201,17 @@ fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     })
 }
 
-/// The per-user score file, given a way to read environment variables.
-///
-/// `TYPESLAYER_SCORES` wins. Otherwise: `%APPDATA%` on Windows,
-/// `~/Library/Application Support` on macOS, and `$XDG_DATA_HOME` or
-/// `~/.local/share` elsewhere, each with `typeslayer/scores.txt` appended.
-/// `None` means no location could be worked out; scores then stay in memory.
-pub fn default_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+/// The per-user folder the game keeps its files in, given a way to read
+/// environment variables: `%APPDATA%\\typeslayer` on Windows,
+/// `~/Library/Application Support/typeslayer` on macOS, and
+/// `$XDG_DATA_HOME/typeslayer` or `~/.local/share/typeslayer` elsewhere.
+/// `None` means no location could be worked out.
+fn data_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let var = |name: &str| {
         env(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    if let Some(explicit) = var("TYPESLAYER_SCORES") {
-        return Some(explicit);
-    }
     let base = if cfg!(windows) {
         var("APPDATA")?
     } else if cfg!(target_os = "macos") {
@@ -226,7 +222,30 @@ pub fn default_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
             None => var("HOME")?.join(".local").join("share"),
         }
     };
-    Some(base.join("typeslayer").join("scores.txt"))
+    Some(base.join("typeslayer"))
+}
+
+fn override_or(
+    env: &impl Fn(&str) -> Option<OsString>,
+    variable: &str,
+    file: &str,
+) -> Option<PathBuf> {
+    match env(variable).filter(|value| !value.is_empty()) {
+        Some(explicit) => Some(PathBuf::from(explicit)),
+        None => Some(data_dir(env)?.join(file)),
+    }
+}
+
+/// The high-score file: `TYPESLAYER_SCORES` if set, otherwise `scores.txt` in
+/// the game's data folder. `None` means scores stay in memory.
+pub fn default_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    override_or(&env, "TYPESLAYER_SCORES", "scores.txt")
+}
+
+/// The file holding the player's leaderboard names: `TYPESLAYER_PROFILES` if
+/// set, otherwise `profiles.json` in the game's data folder.
+pub fn profiles_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    override_or(&env, "TYPESLAYER_PROFILES", "profiles.json")
 }
 
 #[cfg(test)]
@@ -355,5 +374,15 @@ mod tests {
         let home =
             default_path(env(&[("HOME", "/home/a"), ("APPDATA", "/appdata")])).expect("a location");
         assert!(home.ends_with("typeslayer/scores.txt"), "{home:?}");
+
+        let profiles = profiles_path(env(&[("HOME", "/home/a"), ("APPDATA", "/appdata")]))
+            .expect("a location");
+        assert_eq!(profiles.parent(), home.parent(), "both live in one folder");
+        assert!(profiles.ends_with("typeslayer/profiles.json"));
+        assert_eq!(
+            profiles_path(env(&[("TYPESLAYER_PROFILES", "/x/p.json")])),
+            Some(PathBuf::from("/x/p.json"))
+        );
+        assert_eq!(profiles_path(env(&[])), None);
     }
 }
