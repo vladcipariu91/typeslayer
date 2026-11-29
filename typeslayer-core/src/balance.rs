@@ -60,3 +60,11 @@ pub const WORD_PICK_ATTEMPTS: u32 = 24;
 pub const RECENT_WORDS: usize = 40;
 /// Undrained events are capped at this many; the oldest are dropped first.
 pub const MAX_PENDING_EVENTS: usize = 512;
+
+// A mistyped constant should fail the build, not a run.
+const _: () = {
+    assert!(SPAWN_JITTER.0 > 0.0 && SPAWN_JITTER.0 < SPAWN_JITTER.1);
+    assert!(TOTAL_WAVES >= 2 && BOSS_WORDS >= 1 && PLAYER_MAX_HP > 0);
+    assert!(MAX_STEP > 0.0 && WAVE_SPAWN_SECONDS > 0.0 && BOSS_MINION_INTERVAL > 0.0);
+    assert!(MAX_PENDING_EVENTS > 0 && WORD_PICK_ATTEMPTS > 0);
+};
