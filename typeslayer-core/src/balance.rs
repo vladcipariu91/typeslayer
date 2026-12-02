@@ -5,7 +5,8 @@
 
 // ----- time ---------------------------------------------------------------
 
-/// The game advances in fixed steps of this length, so a run is exactly
+/// The game advances in fixed steps of this length, so the frame rate of the
+/// frontend never changes how a run plays out, and a run is exactly
 /// reproducible from its seed and the tick each key was pressed on.
 pub const TICKS_PER_SECOND: u32 = 60;
 /// Length of one tick in seconds.
@@ -14,24 +15,6 @@ pub const TICK_SECONDS: f32 = 1.0 / TICKS_PER_SECOND as f32;
 /// clamped, so a stalled frontend slows the game down instead of teleporting
 /// enemies onto the player.
 pub const MAX_STEP: f32 = 0.1;
-
-// ----- replays ------------------------------------------------------------
-
-/// Identifies the rules a replay was recorded under. Bump it whenever a
-/// change (balance, word list, game logic) would make an old replay play out
-/// differently; a verifier only accepts replays of its own version.
-pub const RULES_VERSION: u32 = 2;
-/// Most inputs a run will record. Far beyond any real run; it only bounds
-/// memory. A run that exceeds it can still be played but not replayed.
-pub const MAX_REPLAY_INPUTS: usize = 50_000;
-/// Longest run a verifier will re-simulate (30 minutes of play).
-pub const MAX_REPLAY_TICKS: u32 = TICKS_PER_SECOND * 60 * 30;
-/// A verified run faster than this on average is treated as a machine.
-pub const MAX_PLAUSIBLE_WPM: f32 = 300.0;
-/// Likewise if this many correct keys in a row...
-pub const BURST_KEYS: usize = 30;
-/// ...arrive within fewer than this many ticks (30 keys a second).
-pub const BURST_MIN_TICKS: u32 = TICKS_PER_SECOND;
 
 // ----- player and levels ----------------------------------------------------
 
@@ -138,5 +121,5 @@ const _: () = {
     assert!(BOSS_MIN_MINION_INTERVAL > 0.0);
     assert!(BOSS_DAMAGE_FRACTION > 0.0 && BOSS_DAMAGE_FRACTION <= 1.0);
     assert!(MAX_PENDING_EVENTS > 0 && WORD_PICK_ATTEMPTS > 0);
-    assert!(TICKS_PER_SECOND > 0 && MAX_STEP >= TICK_SECONDS && BURST_KEYS > 1);
+    assert!(TICKS_PER_SECOND > 0 && MAX_STEP >= TICK_SECONDS);
 };

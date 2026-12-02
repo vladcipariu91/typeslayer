@@ -186,8 +186,7 @@ fn balance_targets_hold() {
         "a fast typist should be rewarded: {fast:.0}s"
     );
 
-    // Nobody plays forever: even an absurdly fast bot is ground down well
-    // inside the longest replay the server will accept.
+    // Nobody plays forever: even an absurdly fast bot is ground down.
     let machine = batch(&bank, 280.0, 1.0);
     assert!(machine.iter().all(|r| r.outcome == Phase::Lost));
     assert!(median_seconds(&machine) < 1500.0);

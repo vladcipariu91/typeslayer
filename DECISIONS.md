@@ -350,3 +350,26 @@ built, tested and then removed; they are in the history at commit `46caede`.
 - **Planned, not built:** release builds per operating system, and the Claude
   Code plugin (`/typeslayer` asks, downloads the build, verifies its checksum
   and opens it in a new terminal window).
+
+## Leaderboard removed (2026-12-02)
+
+The author asked for the leaderboard to be taken down for now. Everything
+under "Online leaderboard", "Leaderboard: how it was built" and "Leaderboard
+v2" above is **history, not a description of the code**.
+
+- **Removed:** the `typeslayer-board` crate, the GitHub workflow, the
+  `leaderboard/` data folder, the game's online module (GitHub sign-in,
+  submission, board download), the Daily run and Leaderboard menu entries and
+  screens, the `--offline` flag, and the `ureq` dependency.
+- **Also removed from the core:** replay recording and verification
+  (`replay.rs`, `RULES_VERSION`) and the daily seed (`daily.rs`). They existed
+  only for the leaderboard; leaving them would have been unexplained dead code.
+- **Kept:** the fixed 60-per-second tick (`Game::tick`, with `update(dt)`
+  banking real time). It is how the game runs now and what the balance was
+  tuned on, and it keeps a run exactly reproducible from its seed and inputs,
+  which is what a leaderboard would need again.
+- **Kept:** the title-screen menu (Play, Quit).
+- **To bring it back:** the GitHub version is at commit `bdf3bff`, the
+  Firebase version at `46caede`.
+- The game has no network code and no dependencies beyond `ratatui`
+  (with crossterm) and `rand`.

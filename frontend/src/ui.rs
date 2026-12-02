@@ -9,8 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use typeslayer_core::{Enemy, EnemyKind};
 
-use crate::app::{App, MenuItem, Screen, Submission};
-use crate::online::{Board, Entry};
+use crate::app::{App, MENU, MenuItem, Screen};
 use crate::scores::ScoreEntry;
 
 /// Smallest terminal the game will draw in.
@@ -56,8 +55,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
             draw_pause(frame, area);
         }
         Screen::GameOver => draw_summary(frame, area, app),
-        Screen::Connecting => draw_connecting(frame, area),
-        Screen::Leaderboard => draw_leaderboard(frame, area, app),
     }
 }
 
@@ -76,7 +73,7 @@ fn draw_too_small(frame: &mut Frame, area: Rect) {
 // ----- title ----------------------------------------------------------------
 
 fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
-    let menu = app.menu();
+    let menu = MENU;
     // Lines the page cannot do without: logo, a gap, the menu, a gap, keys.
     let essential = LOGO.len() + 1 + menu.len() + 2;
     let mut spare = usize::from(area.height.saturating_sub(2)).saturating_sub(essential);
@@ -128,8 +125,6 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
     for (index, item) in menu.iter().enumerate() {
         let label = match item {
             MenuItem::Play => "Play",
-            MenuItem::Daily => "Daily run (ranked)",
-            MenuItem::Leaderboard => "Leaderboard",
             MenuItem::Quit => "Quit",
         };
         lines.push(menu_line(label, index == app.menu_index()));
@@ -239,9 +234,6 @@ fn draw_summary(frame: &mut Frame, area: Rect, app: &App) {
         )),
         None => lines.push(Line::styled("Not a high score this time.", DIM)),
     }
-    if let Some(date) = app.ranked_date() {
-        lines.push(submission_line(&date.to_string(), app.submission()));
-    }
     if let Some(notice) = app.notice() {
         lines.push(Line::styled(
             notice.to_string(),
@@ -256,114 +248,6 @@ fn draw_summary(frame: &mut Frame, area: Rect, app: &App) {
     ]));
 
     draw_centered_page(frame, area, lines, colour);
-}
-
-/// Where a daily run's submission stands.
-fn submission_line(date: &str, submission: &Submission) -> Line<'static> {
-    match submission {
-        Submission::NotRanked => Line::default(),
-        Submission::Sending => Line::styled(format!("Daily run {date}: submitting..."), DIM),
-        Submission::Accepted(_) => Line::styled(
-            format!("Daily run {date}: submitted. On the board in a minute or two."),
-            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-        ),
-        Submission::Failed(reason) => Line::styled(
-            format!("Not submitted: {reason}"),
-            Style::new().fg(Color::Red),
-        ),
-    }
-}
-
-// ----- online screens -------------------------------------------------------
-
-fn draw_connecting(frame: &mut Frame, area: Rect) {
-    let lines = vec![
-        Line::from("Checking who is signed in to GitHub..."),
-        Line::default(),
-        keys_line(&[("Esc", "cancel")]),
-    ];
-    draw_centered_page(frame, area, lines, Color::DarkGray);
-}
-
-fn board_line(rank: u32, entry: &Entry, mine: bool) -> Line<'static> {
-    let text = format!(
-        "{:>4}  {:<20} {:>10}   lvl {:>2}  {:>5}  {:>3} wpm  {:>3}%",
-        format!("#{rank}"),
-        entry.name,
-        group_digits(entry.score),
-        entry.level,
-        clock(entry.seconds),
-        entry.wpm,
-        entry.accuracy,
-    );
-    if mine {
-        Line::styled(text, KEY)
-    } else {
-        Line::from(text)
-    }
-}
-
-fn draw_leaderboard(frame: &mut Frame, area: Rect, app: &App) {
-    let view = app.board();
-    let tab = |label: &'static str, board: Board| {
-        if view.board == board {
-            Span::styled(format!("[ {label} ]"), KEY)
-        } else {
-            Span::styled(format!("  {label}  "), DIM)
-        }
-    };
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled("LEADERBOARD   ", Style::new().add_modifier(Modifier::BOLD)),
-            tab("Today", Board::Daily),
-            tab("All time", Board::AllTime),
-        ]),
-        Line::default(),
-    ];
-
-    let me = app.login();
-    // Header, gap, the "you" line, a gap and the keys all need room too.
-    let room = usize::from(area.height.saturating_sub(2))
-        .saturating_sub(7)
-        .max(1);
-    match view.shown() {
-        None => lines.push(Line::styled("Loading...", DIM)),
-        Some(Err(reason)) => lines.push(Line::styled(reason.clone(), Style::new().fg(Color::Red))),
-        Some(Ok(board)) if board.entries.is_empty() => {
-            lines.push(Line::styled(
-                "Nobody has posted a run yet. Be the first.",
-                DIM,
-            ));
-        }
-        Some(Ok(board)) => {
-            let ranks = board.ranks();
-            for (entry, rank) in board.entries.iter().zip(ranks).take(room) {
-                let mine = me.is_some_and(|name| name.eq_ignore_ascii_case(&entry.name));
-                lines.push(board_line(rank, entry, mine));
-            }
-            lines.push(Line::default());
-            match me.and_then(|name| board.standing(name)) {
-                Some((rank, mine)) => lines.push(Line::styled(
-                    format!("You are #{rank} with {}", group_digits(mine.score)),
-                    KEY,
-                )),
-                None if me.is_some() => {
-                    lines.push(Line::styled("You are not on this board yet.", DIM));
-                }
-                None => lines.push(Line::styled("Play the daily run to get on the board.", DIM)),
-            }
-        }
-    }
-    if view.loading && view.shown().is_some() {
-        lines.push(Line::styled("Refreshing...", DIM));
-    }
-    lines.push(Line::default());
-    lines.push(keys_line(&[
-        ("Left/Right", "switch board"),
-        ("Enter", "refresh"),
-        ("Esc", "back"),
-    ]));
-    draw_centered_page(frame, area, lines, Color::DarkGray);
 }
 
 // ----- pause ----------------------------------------------------------------
@@ -454,11 +338,6 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
             clock(stats.elapsed.max(0.0) as u32)
         )),
         boss_tag,
-        if app.ranked_date().is_some() {
-            Span::styled("    DAILY", Style::new().fg(Color::Cyan))
-        } else {
-            Span::raw("")
-        },
     ]);
 
     let combo_style = if stats.combo >= 10 {
@@ -763,12 +642,7 @@ mod tests {
 
     fn app() -> App {
         let bank = WordBank::builtin().expect("built-in word list");
-        App::new(
-            bank.clone(),
-            7,
-            ScoreStore::in_memory(),
-            crate::app::OnlineSetup::offline(bank),
-        )
+        App::new(bank, 7, ScoreStore::in_memory())
     }
 
     fn press(app: &mut App, code: KeyCode) {
@@ -827,8 +701,13 @@ mod tests {
         assert!(screen.contains("  Quit  "));
         assert!(screen.contains("Enter select"));
         assert!(screen.contains("Esc quit"));
-        // No leaderboard in this build, so no leaderboard entries.
-        assert!(!screen.contains("Daily run"));
+        // Even at the smallest size the whole menu and the keys are visible.
+        let small = text(&render(&app(), MIN_WIDTH, MIN_HEIGHT));
+        assert!(
+            small.contains("> Play <") && small.contains("Quit"),
+            "{small}"
+        );
+        assert!(small.contains("Enter select"), "{small}");
     }
 
     #[test]
@@ -1070,160 +949,6 @@ mod tests {
             ] {
                 render(a, width, height);
             }
-        }
-    }
-
-    // ----- online screens ---------------------------------------------------
-
-    fn online_app() -> (App, crate::app::testing::FakeGitHub) {
-        use crate::online::Online;
-        let github = crate::app::testing::FakeGitHub::signed_in_as("octocat");
-        let bank = WordBank::builtin().expect("built-in word list");
-        let setup = crate::app::OnlineSetup {
-            online: Some(Online::inline(std::sync::Arc::new(github.clone()))),
-            ranked_bank: bank.clone(),
-            today: Box::new(|| crate::app::testing::TODAY),
-        };
-        (App::new(bank, 7, ScoreStore::in_memory(), setup), github)
-    }
-
-    /// Presses a key and lets the app handle whatever it provoked.
-    fn act(app: &mut App, code: KeyCode) {
-        press(app, code);
-        app.tick(0.001);
-    }
-
-    /// Moves the title selection to `item` and activates it.
-    fn choose(app: &mut App, item: MenuItem) {
-        assert_eq!(app.screen(), Screen::Title);
-        let position = app.menu().iter().position(|m| *m == item).expect("item");
-        while app.menu_index() != position {
-            act(app, KeyCode::Down);
-        }
-        act(app, KeyCode::Enter);
-    }
-
-    fn entry(name: &str, score: u64) -> Entry {
-        Entry {
-            name: name.to_string(),
-            score,
-            level: 12,
-            seconds: 400,
-            wpm: 90,
-            accuracy: 97,
-            kills: 200,
-            bosses: 2,
-            date: "2026-12-01".into(),
-        }
-    }
-
-    #[test]
-    fn online_title_lists_the_leaderboard_entries() {
-        let (a, _) = online_app();
-        let screen = text(&render(&a, 80, 24));
-        for label in ["> Play <", "Daily run (ranked)", "Leaderboard", "Quit"] {
-            assert!(screen.contains(label), "{label} missing:\n{screen}");
-        }
-        // Even at the smallest size the whole menu and the keys are visible.
-        let small = text(&render(&a, MIN_WIDTH, MIN_HEIGHT));
-        assert!(
-            small.contains("> Play <") && small.contains("Quit"),
-            "{small}"
-        );
-        assert!(small.contains("Enter select"), "{small}");
-    }
-
-    #[test]
-    fn a_daily_run_is_marked_and_its_submission_reported() {
-        let (mut a, github) = online_app();
-        choose(&mut a, MenuItem::Daily);
-        assert_eq!(a.screen(), Screen::Playing);
-        assert!(text(&render(&a, 80, 24)).contains("DAILY"));
-
-        for frame in 0..(30 * 15) {
-            a.tick(1.0 / 30.0);
-            if frame % 20 == 0 {
-                let word = a
-                    .game()
-                    .enemies()
-                    .iter()
-                    .min_by(|x, y| x.eta().total_cmp(&y.eta()))
-                    .map(|e| e.word.clone());
-                if let Some(word) = word {
-                    type_word(&mut a, &word);
-                }
-            }
-        }
-        run(&mut a, 200.0);
-        assert_eq!(a.screen(), Screen::GameOver);
-        let screen = text(&render(&a, 80, 24));
-        assert!(
-            screen.contains("Daily run 2026-12-01: submitted."),
-            "{screen}"
-        );
-        assert!(screen.contains("Enter play again"));
-
-        // With GitHub unreachable the next run still ends cleanly.
-        github.state().offline = true;
-        act(&mut a, KeyCode::Enter);
-        for _ in 0..(30 * 200) {
-            a.tick(1.0 / 30.0);
-        }
-        let screen = text(&render(&a, 80, 24));
-        assert!(
-            screen.contains("Not submitted: Could not reach GitHub"),
-            "{screen}"
-        );
-    }
-
-    #[test]
-    fn a_missing_sign_in_is_explained_on_the_title() {
-        let (mut a, github) = online_app();
-        github.state().login = None;
-        choose(&mut a, MenuItem::Daily);
-        let screen = text(&render(&a, 100, 30));
-        assert_eq!(a.screen(), Screen::Title);
-        assert!(screen.contains("gh auth login"), "{screen}");
-    }
-
-    #[test]
-    fn the_leaderboard_screen_renders_empty_full_and_offline() {
-        let (mut a, github) = online_app();
-        choose(&mut a, MenuItem::Leaderboard);
-        let screen = text(&render(&a, 80, 24));
-        assert!(screen.contains("LEADERBOARD"), "{screen}");
-        assert!(screen.contains("[ Today ]"), "{screen}");
-        assert!(screen.contains("Nobody has posted a run yet"), "{screen}");
-
-        github.state().daily.offer(&entry("speedy", 50_000));
-        github.state().daily.offer(&entry("ana", 30_000));
-        github.state().daily.offer(&entry("tied-with-ana", 30_000));
-        act(&mut a, KeyCode::Enter);
-        let screen = text(&render(&a, 80, 24));
-        assert!(screen.contains("#1  speedy"), "{screen}");
-        assert!(screen.contains("50,000"), "{screen}");
-        assert!(screen.contains("#2  ana"), "{screen}");
-        assert!(
-            screen.contains("#2  tied-with-ana"),
-            "equal scores share a rank:\n{screen}"
-        );
-        assert!(screen.contains("6:40"), "{screen}");
-        assert!(
-            screen.contains("Play the daily run to get on the board."),
-            "{screen}"
-        );
-
-        act(&mut a, KeyCode::Right);
-        let screen = text(&render(&a, 80, 24));
-        assert!(screen.contains("[ All time ]"), "{screen}");
-
-        github.state().offline = true;
-        act(&mut a, KeyCode::Enter);
-        let screen = text(&render(&a, 80, 24));
-        assert!(screen.contains("Could not reach GitHub"), "{screen}");
-
-        for (width, height) in [(MIN_WIDTH, MIN_HEIGHT), (61, 21), (200, 60), (10, 4)] {
-            render(&a, width, height);
         }
     }
 

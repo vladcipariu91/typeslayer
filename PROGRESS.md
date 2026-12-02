@@ -4,38 +4,21 @@ Read this and DECISIONS.md first when resuming.
 
 ## Status
 
-The single-player game is complete and playable (`cargo run --release -p
-frontend`). Since the first finished version:
+The game is complete and playable (`cargo run --release -p frontend`), with no
+network features. `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets -- -D warnings` and `cargo test --workspace` all pass.
+
+Since the first finished version:
 
 1. **Gameplay v2** (done): no rounds, endless run with rising difficulty,
    levels every 30 s that raise max HP, Medics carrying healing words,
    recurring bosses. See "Gameplay v2" in DECISIONS.md.
-2. **Leaderboard** (built, not yet live): hosted in the GitHub repository
-   itself. A first version on Firebase was built and then replaced when the
-   author chose to open-source the project and avoid a paid plan. See
-   "Leaderboard v2" in DECISIONS.md.
+2. **Leaderboard: built twice, then removed** at the author's request
+   (2026-12-02). See "Leaderboard removed" in DECISIONS.md for what went, what
+   stayed and which commits hold the old code.
 
-All work since the first version is on the `leaderboard` branch, unpushed.
-
-### Leaderboard progress
-
-- [x] Core: fixed 60 Hz tick, input recording, `replay::verify`, dates and
-  `ranked_seed(date, login)`.
-- [x] `typeslayer-board`: board file format, submission checking, the
-  `typeslayer-board submit` tool. Unit tests plus tests that run the real
-  binary.
-- [x] `.github/workflows/leaderboard.yml`: runs the tool on each `score:`
-  issue, commits the result, comments and closes.
-- [x] Game: GitHub sign-in through `gh`, daily run on the player's seed,
-  submission as an issue with retries, leaderboard screen.
-- [ ] **Never run on GitHub.** The workflow has not executed once: that needs
-  the branch pushed to `main` and a real issue. First real run may turn up
-  mistakes that local tests cannot (permissions, the runner's Rust version,
-  `gh` behaviour).
-- [ ] **The repository is private.** Other people can only submit or view
-  once it is public. That is the author's decision.
-- [ ] Release builds for macOS, Linux and Windows.
-- [ ] The Claude Code plugin.
+All of this is on the `leaderboard` branch, unpushed. The branch name is now
+misleading; it holds the gameplay changes too.
 
 ## Done
 
@@ -60,22 +43,18 @@ All work since the first version is on the `leaderboard` branch, unpushed.
 
 ## Next
 
-Finish the leaderboard list above. Ideas deliberately left out so far:
+Nothing in progress. Ideas deliberately left out so far:
 
 - Upgrades or a shop.
 - Pausing automatically when the terminal loses focus.
 - Sound.
-- Prebuilt downloads per operating system for itch.io.
+- Prebuilt downloads per operating system.
+- A leaderboard (see DECISIONS.md) and a Claude Code plugin.
 
 ## Known issues and unverified points
 
-- The leaderboard workflow has never run on GitHub (see above).
-- The real game binary was not driven end to end against the GitHub flow: the
-  machine kept sleeping during the attempt. The same path is covered piecewise
-  by tests (the game against a fake `gh`, the app against the real checker,
-  the checker binary on generated submissions).
-- A submission that fails three times is dropped, not kept for later.
-- The leaderboard screen has been checked as rendered text, not by eye.
+- Gameplay v2 has not been played by a person: levels, Medics and recurring
+  bosses are judged from bot runs and rendered frames only.
 
 - Not played by a human. Feel, readability at speed, and whether the colours
   work on a light terminal theme have only been judged from rendered frames

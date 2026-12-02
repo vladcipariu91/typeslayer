@@ -1,20 +1,15 @@
-//! Application state: which screen is showing, the current run, the online
-//! conversation, and the short-lived visual effects. No drawing and no
-//! terminal access happens here, so the whole thing can be driven from tests.
+//! Application state: which screen is showing, the current run, and the
+//! short-lived visual effects. No drawing and no terminal access happens
+//! here, so the whole thing can be driven from tests.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use typeslayer_core::{Date, EnemyKind, Game, GameEvent, Input, Phase, WordBank, ranked_seed};
+use typeslayer_core::{EnemyKind, Game, GameEvent, Input, Phase, WordBank};
 
-use crate::online::{ApiError, Board, BoardFile, Online, Receipt, Reply};
 use crate::scores::{ScoreEntry, ScoreStore};
 
 /// Seconds the end screen ignores keys, so a key meant for the game cannot
 /// dismiss it.
 const END_SCREEN_LOCKOUT: f32 = 0.6;
-/// How many times a submission is tried before giving up.
-const SUBMIT_ATTEMPTS: u32 = 3;
-/// Seconds between those tries.
-const SUBMIT_RETRY_DELAY: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -22,61 +17,17 @@ pub enum Screen {
     Playing,
     Paused,
     GameOver,
-    /// Finding out who is signed in to GitHub before a daily run.
-    Connecting,
-    Leaderboard,
 }
 
 /// An entry on the title screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuItem {
-    /// A local run on a random seed. Not ranked.
     Play,
-    /// Today's ranked run, submitted to the leaderboard.
-    Daily,
-    Leaderboard,
     Quit,
 }
 
-/// What became of a run's leaderboard submission.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Submission {
-    /// The run was not a daily run.
-    NotRanked,
-    Sending,
-    /// Handed in. Checking happens on GitHub and takes a minute or two.
-    Accepted(Receipt),
-    Failed(String),
-}
-
-/// What the leaderboard screen is showing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardView {
-    pub board: Board,
-    pub loading: bool,
-    /// Each board once fetched: the entries, or why they could not be had.
-    pub daily: Option<Result<BoardFile, String>>,
-    pub all_time: Option<Result<BoardFile, String>>,
-}
-
-impl BoardView {
-    fn new() -> Self {
-        Self {
-            board: Board::Daily,
-            loading: false,
-            daily: None,
-            all_time: None,
-        }
-    }
-
-    /// The fetched contents of the board being shown, if any.
-    pub fn shown(&self) -> Option<&Result<BoardFile, String>> {
-        match self.board {
-            Board::Daily => self.daily.as_ref(),
-            Board::AllTime => self.all_time.as_ref(),
-        }
-    }
-}
+/// The title screen's entries, top to bottom.
+pub const MENU: [MenuItem; 2] = [MenuItem::Play, MenuItem::Quit];
 
 /// A short text that appears where something happened on the field.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,28 +47,6 @@ pub struct Banner {
     pub ttl: f32,
 }
 
-/// Everything the app needs to go online. `online: None` means this launch
-/// has no leaderboard; the game is then purely local.
-pub struct OnlineSetup {
-    pub online: Option<Online>,
-    /// The word list daily runs use: always the built-in one, whatever
-    /// `--words` says, because the checker uses it.
-    pub ranked_bank: WordBank,
-    /// Today's date in UTC. A function so the app has no clock of its own.
-    pub today: Box<dyn Fn() -> Date>,
-}
-
-impl OnlineSetup {
-    /// No leaderboard at all.
-    pub fn offline(ranked_bank: WordBank) -> Self {
-        Self {
-            online: None,
-            ranked_bank,
-            today: Box::new(|| Date::from_days_since_epoch(0)),
-        }
-    }
-}
-
 pub struct App {
     screen: Screen,
     bank: WordBank,
@@ -133,27 +62,12 @@ pub struct App {
     lockout: f32,
     quit: bool,
     menu_index: usize,
-
-    // ----- online -----
-    online: Option<Online>,
-    ranked_bank: WordBank,
-    today: Box<dyn Fn() -> Date>,
-    /// The GitHub login, once it has been asked for this session.
-    login: Option<String>,
-    /// The date of the daily run being played or just finished.
-    ranked_date: Option<Date>,
-    submission: Submission,
-    /// The replay being submitted, kept for retries.
-    pending_replay: Option<(Date, String)>,
-    submit_attempts: u32,
-    submit_retry_in: f32,
-    board: BoardView,
 }
 
 impl App {
-    /// `seed` is used for the first local run; each later one in the same
-    /// session uses the next number up.
-    pub fn new(bank: WordBank, seed: u64, scores: ScoreStore, setup: OnlineSetup) -> Self {
+    /// `seed` is used for the first run; each later run in the same session
+    /// uses the next number up.
+    pub fn new(bank: WordBank, seed: u64, scores: ScoreStore) -> Self {
         let notice = scores.load_warning().map(str::to_string);
         Self {
             screen: Screen::Title,
@@ -170,16 +84,6 @@ impl App {
             lockout: 0.0,
             quit: false,
             menu_index: 0,
-            online: setup.online,
-            ranked_bank: setup.ranked_bank,
-            today: setup.today,
-            login: None,
-            ranked_date: None,
-            submission: Submission::NotRanked,
-            pending_replay: None,
-            submit_attempts: 0,
-            submit_retry_in: 0.0,
-            board: BoardView::new(),
         }
     }
 
@@ -197,12 +101,12 @@ impl App {
         &self.scores
     }
 
-    /// 0-based place the last finished run took in the local table, if any.
+    /// 0-based place the last finished run took in the table, if any.
     pub fn last_rank(&self) -> Option<usize> {
         self.last_rank
     }
 
-    /// A problem worth telling the player about.
+    /// A problem worth telling the player about (score file trouble).
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -229,46 +133,9 @@ impl App {
         self.quit
     }
 
-    /// Whether this launch has a leaderboard to talk to.
-    pub fn online_enabled(&self) -> bool {
-        self.online.is_some()
-    }
-
-    /// The title screen's entries, top to bottom.
-    pub fn menu(&self) -> Vec<MenuItem> {
-        if self.online_enabled() {
-            vec![
-                MenuItem::Play,
-                MenuItem::Daily,
-                MenuItem::Leaderboard,
-                MenuItem::Quit,
-            ]
-        } else {
-            vec![MenuItem::Play, MenuItem::Quit]
-        }
-    }
-
+    /// Which title-screen entry is selected, as an index into [`MENU`].
     pub fn menu_index(&self) -> usize {
         self.menu_index
-    }
-
-    /// The player's GitHub login, if it has been looked up this session.
-    pub fn login(&self) -> Option<&str> {
-        self.login.as_deref()
-    }
-
-    /// The date of the daily run in progress or just finished; `None` for a
-    /// local run.
-    pub fn ranked_date(&self) -> Option<Date> {
-        self.ranked_date
-    }
-
-    pub fn submission(&self) -> &Submission {
-        &self.submission
-    }
-
-    pub fn board(&self) -> &BoardView {
-        &self.board
     }
 
     // ----- input -----------------------------------------------------------
@@ -284,9 +151,19 @@ impl App {
         }
 
         match self.screen {
-            Screen::Title => self.on_title_key(key.code),
+            Screen::Title => match key.code {
+                KeyCode::Up => self.menu_index = step(self.menu_index, MENU.len(), false),
+                KeyCode::Down => self.menu_index = step(self.menu_index, MENU.len(), true),
+                KeyCode::Esc | KeyCode::Char('q' | 'Q') => self.quit = true,
+                KeyCode::Enter | KeyCode::Char(' ') => match MENU.get(self.menu_index) {
+                    Some(MenuItem::Play) => self.start_run(),
+                    Some(MenuItem::Quit) => self.quit = true,
+                    None => {}
+                },
+                _ => {}
+            },
             Screen::Playing => self.on_game_key(key),
-            // Letters do nothing on the two screens below: a key meant for an
+            // Letters do nothing on the screens below: a key meant for an
             // enemy must never quit or restart by accident.
             Screen::Paused => match key.code {
                 KeyCode::Enter | KeyCode::Tab => self.screen = Screen::Playing,
@@ -298,51 +175,12 @@ impl App {
                     return;
                 }
                 match key.code {
-                    KeyCode::Enter => self.play_again(),
+                    KeyCode::Enter => self.start_run(),
                     KeyCode::Tab => self.screen = Screen::Title,
                     KeyCode::Esc => self.quit = true,
                     _ => {}
                 }
             }
-            Screen::Connecting => {
-                if key.code == KeyCode::Esc {
-                    self.screen = Screen::Title;
-                }
-            }
-            Screen::Leaderboard => match key.code {
-                KeyCode::Esc => self.screen = Screen::Title,
-                KeyCode::Left | KeyCode::Right | KeyCode::Tab => {
-                    self.board.board = match self.board.board {
-                        Board::Daily => Board::AllTime,
-                        Board::AllTime => Board::Daily,
-                    };
-                    if self.board.shown().is_none() {
-                        self.fetch_board();
-                    }
-                }
-                KeyCode::Enter => self.fetch_board(),
-                _ => {}
-            },
-        }
-    }
-
-    fn on_title_key(&mut self, code: KeyCode) {
-        let menu = self.menu();
-        match code {
-            KeyCode::Up => self.menu_index = step(self.menu_index, menu.len(), false),
-            KeyCode::Down => self.menu_index = step(self.menu_index, menu.len(), true),
-            KeyCode::Esc | KeyCode::Char('q' | 'Q') => self.quit = true,
-            KeyCode::Enter | KeyCode::Char(' ') => {
-                self.notice = None;
-                match menu.get(self.menu_index) {
-                    Some(MenuItem::Play) => self.start_local_run(),
-                    Some(MenuItem::Daily) => self.begin_daily(),
-                    Some(MenuItem::Leaderboard) => self.open_leaderboard(),
-                    Some(MenuItem::Quit) => self.quit = true,
-                    None => {}
-                }
-            }
-            _ => {}
         }
     }
 
@@ -381,8 +219,6 @@ impl App {
             return;
         }
         self.lockout = (self.lockout - dt).max(0.0);
-        // The network does not stop for a pause.
-        self.step_online(dt);
         if self.screen == Screen::Paused {
             return;
         }
@@ -405,45 +241,18 @@ impl App {
         }
     }
 
-    // ----- runs --------------------------------------------------------------
+    // ----- internals -------------------------------------------------------
 
-    fn reset_run_state(&mut self) {
+    fn start_run(&mut self) {
+        self.game = Game::new(self.bank.clone(), self.next_seed);
+        self.next_seed = self.next_seed.wrapping_add(1);
         self.floaters.clear();
         self.banner = None;
         self.hit_flash = 0.0;
         self.mistake_flash = 0.0;
         self.last_rank = None;
-        self.submission = Submission::NotRanked;
-        self.pending_replay = None;
-        self.submit_attempts = 0;
-        self.submit_retry_in = 0.0;
-    }
-
-    fn start_local_run(&mut self) {
-        self.game = Game::new(self.bank.clone(), self.next_seed);
-        self.next_seed = self.next_seed.wrapping_add(1);
-        self.ranked_date = None;
-        self.reset_run_state();
+        self.notice = None;
         self.screen = Screen::Playing;
-    }
-
-    /// Starts today's ranked run for `login`. Each player has their own seed
-    /// for the day, so a replay only counts for the player who made it.
-    fn start_ranked_run(&mut self, login: &str) {
-        let date = (self.today)();
-        self.game = Game::new(self.ranked_bank.clone(), ranked_seed(date, login));
-        self.ranked_date = Some(date);
-        self.reset_run_state();
-        self.screen = Screen::Playing;
-    }
-
-    /// Enter on the end screen: the same kind of run again.
-    fn play_again(&mut self) {
-        if self.ranked_date.is_some() {
-            self.begin_daily();
-        } else {
-            self.start_local_run();
-        }
     }
 
     /// Turns game events into visual effects and notices when the run ends.
@@ -541,143 +350,6 @@ impl App {
             self.last_rank = recorded.rank;
             self.notice = recorded.save_error;
         }
-
-        if let Some(date) = self.ranked_date {
-            match self.game.replay() {
-                Some(replay) => {
-                    self.pending_replay = Some((date, replay.encode()));
-                    self.submit_attempts = 0;
-                    self.send_submission();
-                }
-                None => {
-                    self.submission =
-                        Submission::Failed("this run was too long to submit".to_string());
-                }
-            }
-        }
-    }
-
-    // ----- online --------------------------------------------------------------
-
-    fn request(&self, job: impl FnOnce(&dyn crate::online::Backend) -> Reply + Send + 'static) {
-        if let Some(online) = &self.online {
-            online.request(job);
-        }
-    }
-
-    fn begin_daily(&mut self) {
-        if self.online.is_none() {
-            return;
-        }
-        match self.login.clone() {
-            // Already known this session: no need to ask again.
-            Some(login) => self.start_ranked_run(&login),
-            None => {
-                self.screen = Screen::Connecting;
-                self.request(|backend| Reply::WhoAmI(backend.whoami()));
-            }
-        }
-    }
-
-    fn open_leaderboard(&mut self) {
-        if self.online.is_none() {
-            return;
-        }
-        self.screen = Screen::Leaderboard;
-        self.board.board = Board::Daily;
-        self.fetch_board();
-    }
-
-    fn fetch_board(&mut self) {
-        let board = self.board.board;
-        let date = (self.today)();
-        self.board.loading = true;
-        self.request(move |backend| Reply::Board(board, backend.board(board, date)));
-    }
-
-    fn send_submission(&mut self) {
-        let Some((date, replay)) = self.pending_replay.clone() else {
-            return;
-        };
-        self.submission = Submission::Sending;
-        self.submit_attempts += 1;
-        self.request(move |backend| Reply::Submitted(backend.submit(date, &replay)));
-    }
-
-    fn step_online(&mut self, dt: f32) {
-        if self.submit_retry_in > 0.0 {
-            self.submit_retry_in -= dt;
-            if self.submit_retry_in <= 0.0 {
-                self.send_submission();
-            }
-        }
-        // Handling one reply can send the next request. Go round a few times
-        // so a chain of quick answers is dealt with in one frame.
-        for _ in 0..4 {
-            let replies = match &self.online {
-                Some(online) => online.poll(),
-                None => return,
-            };
-            if replies.is_empty() {
-                return;
-            }
-            for reply in replies {
-                self.on_reply(reply);
-            }
-        }
-    }
-
-    fn on_reply(&mut self, reply: Reply) {
-        match reply {
-            Reply::WhoAmI(result) => {
-                // The player may have backed out while it was in flight.
-                if self.screen != Screen::Connecting {
-                    return;
-                }
-                match result {
-                    Ok(login) => {
-                        self.login = Some(login.clone());
-                        self.start_ranked_run(&login);
-                    }
-                    Err(error) => {
-                        self.notice = Some(format!("{}. Play works offline.", sentence(&error)));
-                        self.screen = Screen::Title;
-                    }
-                }
-            }
-            Reply::Submitted(result) => {
-                if self.submission != Submission::Sending {
-                    return;
-                }
-                match result {
-                    Ok(receipt) => {
-                        self.pending_replay = None;
-                        self.submission = Submission::Accepted(receipt);
-                        // The boards are about to change; fetch afresh next time.
-                        self.board = BoardView::new();
-                    }
-                    Err(error)
-                        if error.is_temporary() && self.submit_attempts < SUBMIT_ATTEMPTS =>
-                    {
-                        self.submit_retry_in = SUBMIT_RETRY_DELAY;
-                    }
-                    Err(error) => {
-                        self.pending_replay = None;
-                        self.submission = Submission::Failed(sentence(&error));
-                    }
-                }
-            }
-            Reply::Board(board, result) => {
-                let result = result.map_err(|error| sentence(&error));
-                match board {
-                    Board::Daily => self.board.daily = Some(result),
-                    Board::AllTime => self.board.all_time = Some(result),
-                }
-                if board == self.board.board {
-                    self.board.loading = false;
-                }
-            }
-        }
     }
 }
 
@@ -692,160 +364,17 @@ fn step(index: usize, len: usize, forward: bool) -> usize {
     }
 }
 
-/// An error as a sentence starting with a capital.
-fn sentence(error: &ApiError) -> String {
-    let text = error.to_string();
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => text,
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod testing {
-    //! A stand-in for GitHub in tests. Like the real workflow, it scores a
-    //! submitted run by replaying it with the board crate's checker.
-
-    use std::sync::{Arc, Mutex};
-
-    use typeslayer_board::{Submission, evaluate};
-    use typeslayer_core::{Date, WordBank};
-
-    use crate::online::{ApiError, Backend, Board, BoardFile, Receipt};
-
-    pub const TODAY: Date = Date {
-        year: 2026,
-        month: 12,
-        day: 1,
-    };
-
-    #[derive(Default)]
-    pub struct State {
-        /// Who `gh` says is signed in. `None`: nobody.
-        pub login: Option<String>,
-        pub gh_installed: bool,
-        pub offline: bool,
-        /// Fail this many submissions with a network error first.
-        pub flaky_submits: u32,
-        pub daily: BoardFile,
-        pub all_time: BoardFile,
-        /// What the checker made of each submission.
-        pub verdicts: Vec<Result<u64, String>>,
-        pub calls: Vec<String>,
-    }
-
-    #[derive(Clone)]
-    pub struct FakeGitHub(pub Arc<Mutex<State>>);
-
-    impl FakeGitHub {
-        pub fn signed_in_as(login: &str) -> Self {
-            Self(Arc::new(Mutex::new(State {
-                login: Some(login.to_string()),
-                gh_installed: true,
-                ..State::default()
-            })))
-        }
-
-        pub fn state(&self) -> std::sync::MutexGuard<'_, State> {
-            self.0.lock().expect("fake GitHub state")
-        }
-
-        fn begin(&self, call: &str) -> Result<std::sync::MutexGuard<'_, State>, ApiError> {
-            let mut state = self.state();
-            state.calls.push(call.to_string());
-            if state.offline {
-                return Err(ApiError::Offline("unplugged".into()));
-            }
-            Ok(state)
-        }
-    }
-
-    impl Backend for FakeGitHub {
-        fn whoami(&self) -> Result<String, ApiError> {
-            let state = self.begin("whoami")?;
-            if !state.gh_installed {
-                return Err(ApiError::NoGh);
-            }
-            state.login.clone().ok_or(ApiError::NotSignedIn)
-        }
-
-        fn submit(&self, date: Date, replay: &str) -> Result<Receipt, ApiError> {
-            let mut state = self.begin("submit")?;
-            if state.flaky_submits > 0 {
-                state.flaky_submits -= 1;
-                return Err(ApiError::Offline("dropped".into()));
-            }
-            let login = state.login.clone().ok_or(ApiError::NotSignedIn)?;
-            // What the workflow would do with the issue.
-            let bank = WordBank::builtin().expect("built-in word list");
-            let submission = Submission {
-                date,
-                replay: replay.to_string(),
-            };
-            let parsed = Submission::parse(&submission.body()).expect("the game's own format");
-            match evaluate(&bank, &login, TODAY, &parsed) {
-                Ok(entry) => {
-                    state.verdicts.push(Ok(entry.score));
-                    state.daily.offer(&entry);
-                    state.all_time.offer(&entry);
-                }
-                Err(rejection) => state.verdicts.push(Err(rejection.to_string())),
-            }
-            let number = state.verdicts.len();
-            Ok(Receipt {
-                url: format!("https://github.com/octo-org/typeslayer/issues/{number}"),
-            })
-        }
-
-        fn board(&self, board: Board, _: Date) -> Result<BoardFile, ApiError> {
-            let state = self.begin(match board {
-                Board::Daily => "board daily",
-                Board::AllTime => "board alltime",
-            })?;
-            Ok(match board {
-                Board::Daily => state.daily.clone(),
-                Board::AllTime => state.all_time.clone(),
-            })
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use super::testing::{FakeGitHub, TODAY};
     use super::*;
 
-    fn bank() -> WordBank {
-        WordBank::builtin().expect("built-in word list")
-    }
-
     fn app() -> App {
-        App::new(
-            bank(),
-            7,
-            ScoreStore::in_memory(),
-            OnlineSetup::offline(bank()),
-        )
-    }
-
-    /// An app talking to a fake GitHub, with replies arriving at once.
-    fn online_app(login: &str) -> (App, FakeGitHub) {
-        let github = FakeGitHub::signed_in_as(login);
-        let setup = OnlineSetup {
-            online: Some(Online::inline(Arc::new(github.clone()))),
-            ranked_bank: bank(),
-            today: Box::new(|| TODAY),
-        };
-        (App::new(bank(), 7, ScoreStore::in_memory(), setup), github)
+        let bank = WordBank::builtin().expect("built-in word list");
+        App::new(bank, 7, ScoreStore::in_memory())
     }
 
     fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
-        // Let any reply that key provoked be handled, as the next frame would.
-        app.tick(0.001);
     }
 
     fn ctrl(app: &mut App, c: char) {
@@ -867,20 +396,6 @@ mod tests {
         assert_eq!(app.screen(), Screen::GameOver);
     }
 
-    /// Moves the title selection to `item` and activates it.
-    fn choose(app: &mut App, item: MenuItem) {
-        assert_eq!(app.screen(), Screen::Title);
-        let position = app
-            .menu()
-            .iter()
-            .position(|entry| *entry == item)
-            .expect("menu item");
-        while app.menu_index() != position {
-            press(app, KeyCode::Down);
-        }
-        press(app, KeyCode::Enter);
-    }
-
     /// Types the word of the thing closest to arriving.
     fn kill_one(app: &mut App) -> bool {
         let word = app
@@ -892,7 +407,7 @@ mod tests {
         match word {
             Some(word) => {
                 for c in word.chars() {
-                    app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                    press(app, KeyCode::Char(c));
                 }
                 true
             }
@@ -900,32 +415,15 @@ mod tests {
         }
     }
 
-    /// Plays a few seconds properly, then lets the run end.
-    fn play_a_short_run(app: &mut App) {
-        assert_eq!(app.screen(), Screen::Playing);
-        for frame in 0..(30 * 20) {
-            app.tick(1.0 / 30.0);
-            if frame % 20 == 0 {
-                kill_one(app);
-            }
-        }
-        run_until_over(app);
-        run(app, 1.0);
-    }
-
-    // ----- local play ------------------------------------------------------
-
     #[test]
     fn title_starts_a_run_or_quits() {
         let mut a = app();
         assert_eq!(a.screen(), Screen::Title);
-        assert_eq!(a.menu(), [MenuItem::Play, MenuItem::Quit]);
         press(&mut a, KeyCode::Char('x'));
         assert_eq!(a.screen(), Screen::Title);
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.screen(), Screen::Playing);
         assert_eq!(a.game().seed(), 7);
-        assert_eq!(a.ranked_date(), None);
 
         let mut b = app();
         press(&mut b, KeyCode::Esc);
@@ -933,7 +431,7 @@ mod tests {
 
         let mut c = app();
         press(&mut c, KeyCode::Up);
-        assert_eq!(c.menu().get(c.menu_index()), Some(&MenuItem::Quit), "wraps");
+        assert_eq!(MENU.get(c.menu_index()), Some(&MenuItem::Quit), "wraps");
         press(&mut c, KeyCode::Enter);
         assert!(c.should_quit());
     }
@@ -969,7 +467,6 @@ mod tests {
         assert_eq!(a.game().typed(), "");
 
         assert!(kill_one(&mut a));
-        a.tick(0.001);
         assert_eq!(a.game().stats().kills, 1);
         assert_eq!(a.floaters().len(), 1);
         assert!(a.floaters()[0].good && a.floaters()[0].text.starts_with('+'));
@@ -1045,7 +542,6 @@ mod tests {
         assert_eq!(a.game().phase(), Phase::Lost);
         assert_eq!(a.last_rank(), Some(0));
         assert_eq!(a.scores().board().entries().len(), 1);
-        assert_eq!(a.submission(), &Submission::NotRanked);
 
         // Keys typed in the heat of the moment do not dismiss the screen.
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -1145,250 +641,5 @@ mod tests {
             a.tick(dt);
         }
         assert_eq!(a.game().stats().elapsed, before);
-    }
-
-    // ----- online ----------------------------------------------------------
-
-    #[test]
-    fn the_online_menu_has_the_leaderboard_entries() {
-        let (a, _) = online_app("octocat");
-        assert_eq!(
-            a.menu(),
-            [
-                MenuItem::Play,
-                MenuItem::Daily,
-                MenuItem::Leaderboard,
-                MenuItem::Quit
-            ]
-        );
-        assert!(a.online_enabled());
-        assert_eq!(a.login(), None, "nobody is asked who they are until needed");
-    }
-
-    #[test]
-    fn a_daily_run_uses_the_players_own_seed_for_today() {
-        let (mut a, github) = online_app("OctoCat");
-        choose(&mut a, MenuItem::Daily);
-        assert_eq!(a.screen(), Screen::Playing);
-        assert_eq!(a.login(), Some("OctoCat"));
-        assert_eq!(a.ranked_date(), Some(TODAY));
-        assert_eq!(a.game().seed(), ranked_seed(TODAY, "octocat"));
-        assert_eq!(github.state().calls, ["whoami"]);
-
-        // Someone else gets a different run on the same day.
-        let (mut b, _) = online_app("hubot");
-        choose(&mut b, MenuItem::Daily);
-        assert_ne!(b.game().seed(), a.game().seed());
-    }
-
-    #[test]
-    fn a_daily_run_is_handed_in_and_holds_up_when_checked() {
-        let (mut a, github) = online_app("octocat");
-        choose(&mut a, MenuItem::Daily);
-        play_a_short_run(&mut a);
-
-        let Submission::Accepted(receipt) = a.submission().clone() else {
-            panic!("not accepted: {:?}", a.submission());
-        };
-        assert!(receipt.url.ends_with("/issues/1"), "{}", receipt.url);
-        // The checker replayed the run and arrived at the same score.
-        let score = a.game().stats().score;
-        assert!(score > 0);
-        assert_eq!(github.state().verdicts, [Ok(score)]);
-        assert_eq!(
-            github
-                .state()
-                .daily
-                .standing("octocat")
-                .map(|(rank, e)| (rank, e.score)),
-            Some((1, score))
-        );
-        // It also went into the local table.
-        assert_eq!(a.last_rank(), Some(0));
-
-        // Enter plays the daily run again without asking who we are again.
-        press(&mut a, KeyCode::Enter);
-        assert_eq!(a.screen(), Screen::Playing);
-        assert_eq!(a.game().seed(), ranked_seed(TODAY, "octocat"));
-        assert_eq!(a.submission(), &Submission::NotRanked);
-        let whoamis = github
-            .state()
-            .calls
-            .iter()
-            .filter(|c| *c == "whoami")
-            .count();
-        assert_eq!(whoamis, 1);
-    }
-
-    #[test]
-    fn a_local_run_is_never_submitted() {
-        let (mut a, github) = online_app("octocat");
-        choose(&mut a, MenuItem::Play);
-        play_a_short_run(&mut a);
-        assert_eq!(a.submission(), &Submission::NotRanked);
-        assert_eq!(a.ranked_date(), None);
-        assert!(github.state().calls.is_empty());
-    }
-
-    #[test]
-    fn without_gh_or_a_sign_in_the_player_is_told_what_to_do() {
-        let (mut a, github) = online_app("octocat");
-        github.state().gh_installed = false;
-        choose(&mut a, MenuItem::Daily);
-        assert_eq!(a.screen(), Screen::Title);
-        assert!(
-            a.notice().is_some_and(|n| n.contains("cli.github.com")),
-            "{:?}",
-            a.notice()
-        );
-
-        github.state().gh_installed = true;
-        github.state().login = None;
-        choose(&mut a, MenuItem::Daily);
-        assert_eq!(a.screen(), Screen::Title);
-        assert!(
-            a.notice().is_some_and(|n| n.contains("gh auth login")),
-            "{:?}",
-            a.notice()
-        );
-
-        // Local play still works and clears the notice.
-        choose(&mut a, MenuItem::Play);
-        assert_eq!(a.screen(), Screen::Playing);
-        assert_eq!(a.notice(), None);
-    }
-
-    #[test]
-    fn being_offline_falls_back_to_the_title_with_a_notice() {
-        let (mut a, github) = online_app("octocat");
-        github.state().offline = true;
-        choose(&mut a, MenuItem::Daily);
-        assert_eq!(a.screen(), Screen::Title);
-        assert_eq!(
-            a.notice(),
-            Some("Could not reach GitHub. Play works offline.")
-        );
-    }
-
-    #[test]
-    fn a_dropped_submission_is_retried() {
-        let (mut a, github) = online_app("octocat");
-        choose(&mut a, MenuItem::Daily);
-        github.state().flaky_submits = 2;
-        for frame in 0..(30 * 20) {
-            a.tick(1.0 / 30.0);
-            if frame % 20 == 0 {
-                kill_one(&mut a);
-            }
-        }
-        run_until_over(&mut a);
-        a.tick(0.001);
-        assert_eq!(a.submission(), &Submission::Sending, "first try dropped");
-        run(&mut a, SUBMIT_RETRY_DELAY * 2.0 + 1.0);
-        assert!(matches!(a.submission(), Submission::Accepted(_)));
-        let submits = github
-            .state()
-            .calls
-            .iter()
-            .filter(|c| *c == "submit")
-            .count();
-        assert_eq!(submits, 3);
-    }
-
-    #[test]
-    fn a_submission_that_keeps_failing_gives_up_with_a_message() {
-        let (mut a, github) = online_app("octocat");
-        choose(&mut a, MenuItem::Daily);
-        run(&mut a, 3.0);
-        kill_one(&mut a);
-        github.state().offline = true;
-        run_until_over(&mut a);
-        run(&mut a, SUBMIT_RETRY_DELAY * 4.0);
-        assert_eq!(
-            a.submission(),
-            &Submission::Failed("Could not reach GitHub".to_string())
-        );
-        let submits = github
-            .state()
-            .calls
-            .iter()
-            .filter(|c| *c == "submit")
-            .count();
-        assert_eq!(submits, SUBMIT_ATTEMPTS as usize);
-        // The run still counts locally.
-        assert_eq!(a.scores().board().entries().len(), 1);
-    }
-
-    #[test]
-    fn backing_out_while_connecting_ignores_the_late_answer() {
-        let github = FakeGitHub::signed_in_as("octocat");
-        // Not inline: the reply is only seen when polled.
-        let setup = OnlineSetup {
-            online: Some(Online::new(Arc::new(github))),
-            ranked_bank: bank(),
-            today: Box::new(|| TODAY),
-        };
-        let mut a = App::new(bank(), 7, ScoreStore::in_memory(), setup);
-        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(a.screen(), Screen::Connecting);
-        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(a.screen(), Screen::Title);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        run(&mut a, 0.5);
-        assert_eq!(a.screen(), Screen::Title, "the late reply starts nothing");
-        assert!(!a.should_quit());
-    }
-
-    #[test]
-    fn the_leaderboard_shows_both_boards() {
-        let (mut a, github) = online_app("octocat");
-        choose(&mut a, MenuItem::Daily);
-        play_a_short_run(&mut a);
-        press(&mut a, KeyCode::Tab);
-
-        choose(&mut a, MenuItem::Leaderboard);
-        assert_eq!(a.screen(), Screen::Leaderboard);
-        assert_eq!(a.board().board, Board::Daily);
-        let Some(Ok(board)) = a.board().shown() else {
-            panic!("no board: {:?}", a.board());
-        };
-        assert_eq!(board.entries.len(), 1);
-        assert_eq!(board.standing("octocat").map(|(rank, _)| rank), Some(1));
-        assert!(!a.board().loading);
-
-        press(&mut a, KeyCode::Right);
-        assert_eq!(a.board().board, Board::AllTime);
-        assert!(matches!(a.board().shown(), Some(Ok(_))));
-        // Going back does not fetch again; Enter does.
-        let calls = github.state().calls.len();
-        press(&mut a, KeyCode::Left);
-        assert_eq!(github.state().calls.len(), calls);
-        press(&mut a, KeyCode::Enter);
-        assert_eq!(github.state().calls.len(), calls + 1);
-
-        press(&mut a, KeyCode::Esc);
-        assert_eq!(a.screen(), Screen::Title);
-    }
-
-    #[test]
-    fn the_leaderboard_can_be_read_without_signing_in() {
-        let (mut a, github) = online_app("octocat");
-        github.state().login = None;
-        github.state().gh_installed = false;
-        choose(&mut a, MenuItem::Leaderboard);
-        assert!(matches!(a.board().shown(), Some(Ok(_))));
-        assert_eq!(github.state().calls, ["board daily"]);
-    }
-
-    #[test]
-    fn the_leaderboard_reports_being_offline() {
-        let (mut a, github) = online_app("octocat");
-        github.state().offline = true;
-        choose(&mut a, MenuItem::Leaderboard);
-        assert_eq!(
-            a.board().shown(),
-            Some(&Err("Could not reach GitHub".to_string()))
-        );
     }
 }

@@ -7,21 +7,13 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use std::sync::Arc;
-
-use frontend::app::{App, OnlineSetup};
+use frontend::app::App;
 use frontend::cli::{self, Command, PlayOptions, ScoresOption, SimOptions, USAGE};
-use frontend::online::Online;
-use frontend::online::github::GitHub;
 use frontend::scores::{self, ScoreStore};
 use frontend::{simulate, ui};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
-use typeslayer_core::{Date, WordBank};
-
-/// The repository that holds the leaderboard, as `owner/name`, compiled in
-/// from `frontend/leaderboard-repo.txt`. Empty turns the leaderboard off.
-const LEADERBOARD_REPO: &str = include_str!("../leaderboard-repo.txt");
+use typeslayer_core::WordBank;
 
 /// Time between frames: 30 per second is plenty for a grid of characters.
 const FRAME: Duration = Duration::from_millis(33);
@@ -66,8 +58,7 @@ fn play(options: &PlayOptions) -> Result<(), String> {
         },
     };
     let seed = options.seed.unwrap_or_else(seed_from_clock);
-    let setup = online_setup(options)?;
-    let mut app = App::new(bank, seed, scores, setup);
+    let mut app = App::new(bank, seed, scores);
 
     // `try_init` also installs a panic hook that restores the terminal, so
     // even a bug cannot leave the shell in raw mode.
@@ -76,36 +67,6 @@ fn play(options: &PlayOptions) -> Result<(), String> {
     let result = run(&mut terminal, &mut app);
     ratatui::restore();
     result.map_err(|error| format!("terminal error: {error}"))
-}
-
-/// Works out whether this launch has a leaderboard to talk to.
-fn online_setup(options: &PlayOptions) -> Result<OnlineSetup, String> {
-    // Daily runs always use the built-in words: the checker uses them too.
-    let ranked_bank =
-        WordBank::builtin().map_err(|error| format!("built-in word list: {error}"))?;
-    if options.offline {
-        return Ok(OnlineSetup::offline(ranked_bank));
-    }
-    // TYPESLAYER_LEADERBOARD overrides the repository named in the build,
-    // which is how a fork points the game at its own board.
-    let repo =
-        std::env::var("TYPESLAYER_LEADERBOARD").unwrap_or_else(|_| LEADERBOARD_REPO.to_string());
-    let Some(github) = GitHub::new(&repo) else {
-        return Ok(OnlineSetup::offline(ranked_bank));
-    };
-    Ok(OnlineSetup {
-        online: Some(Online::new(Arc::new(github))),
-        ranked_bank,
-        today: Box::new(today_utc),
-    })
-}
-
-/// Today's date in UTC, from the system clock.
-fn today_utc() -> Date {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    Date::from_days_since_epoch((seconds / 86_400) as i64)
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {

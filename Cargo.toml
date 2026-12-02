@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["frontend", "typeslayer-board", "typeslayer-core"]
+members = ["frontend", "typeslayer-core"]
 
 [profile.release]
 lto = true

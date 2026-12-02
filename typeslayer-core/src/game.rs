@@ -17,12 +17,11 @@ use rand::seq::IndexedRandom;
 use crate::balance::{
     BOSS_BONUS, BOSS_DAMAGE_FRACTION, BOSS_INTERVAL, BOSS_KNOCKBACK, BOSS_MAX_MINIONS,
     BOSS_MINION_SPEED, COMBO_CAP, COMBO_STEP, FIRST_SPAWN_DELAY, LEVEL_HP_GAIN, LEVEL_SECONDS,
-    MAX_PENDING_EVENTS, MAX_REPLAY_INPUTS, MAX_STEP, MEDIC_HEAL, MEDIC_INTERVAL, PLAYER_MAX_HP,
-    RECENT_WORDS, RULES_VERSION, SPAWN_JITTER, TICK_SECONDS, WORD_PICK_ATTEMPTS,
+    MAX_PENDING_EVENTS, MAX_STEP, MEDIC_HEAL, MEDIC_INTERVAL, PLAYER_MAX_HP, RECENT_WORDS,
+    SPAWN_JITTER, TICK_SECONDS, WORD_PICK_ATTEMPTS,
 };
 use crate::enemy::{Enemy, EnemyId, EnemyKind};
 use crate::ramp;
-use crate::replay::Replay;
 use crate::words::{Difficulty, WordBank};
 use crate::{GameRng, seeded_rng};
 
@@ -206,10 +205,6 @@ pub struct Game {
     ticks: u32,
     /// Real time handed to `update` that has not yet filled a whole tick.
     accumulator: f32,
-    /// Every input that had an effect, with the tick it arrived on.
-    recorded: Vec<(u32, Input)>,
-    /// False once `recorded` hit its cap and stopped being a full record.
-    recording_complete: bool,
 }
 
 impl Game {
@@ -241,8 +236,6 @@ impl Game {
             recent_words: VecDeque::new(),
             ticks: 0,
             accumulator: 0.0,
-            recorded: Vec::new(),
-            recording_complete: true,
         }
     }
 
@@ -301,18 +294,6 @@ impl Game {
         self.ticks
     }
 
-    /// Everything needed to re-run this game exactly: its seed, how long it
-    /// has run, and each input with its tick. `None` if the run was so long
-    /// that the record had to be cut off.
-    pub fn replay(&self) -> Option<Replay> {
-        self.recording_complete.then(|| Replay {
-            rules_version: RULES_VERSION,
-            seed: self.seed,
-            ticks: self.ticks,
-            inputs: self.recorded.clone(),
-        })
-    }
-
     // ----- driving the game -----------------------------------------------
 
     /// Advances the run by `dt` seconds of real time. Negative, NaN or
@@ -362,8 +343,7 @@ impl Game {
     /// Applies one player action. Ignored once the run is over.
     ///
     /// Inputs that change nothing (a symbol, a letter with nothing on the
-    /// field, Backspace on an empty buffer) are dropped here and never
-    /// recorded, so a replay holds only what mattered.
+    /// field, Backspace on an empty buffer) are dropped here.
     pub fn handle_input(&mut self, input: Input) {
         if self.phase != Phase::Playing {
             return;
@@ -374,11 +354,6 @@ impl Game {
             Input::Char(c) => Input::Char(c.to_ascii_lowercase()),
             other => other,
         };
-        if self.recorded.len() < MAX_REPLAY_INPUTS {
-            self.recorded.push((self.ticks, input));
-        } else {
-            self.recording_complete = false;
-        }
         match input {
             Input::Backspace => {
                 self.typed.pop();

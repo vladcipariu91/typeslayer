@@ -28,8 +28,7 @@ past ten.
 ## Run
 
 You need Rust 1.88 or newer (required by ratatui 0.30 and rand 0.10) and a terminal
-of at least 60 columns by 20 rows. Submitting to the leaderboard also needs
-the GitHub command-line tool, `gh`; playing does not.
+of at least 60 columns by 20 rows.
 
 ```bash
 cargo run --release -p frontend
@@ -47,7 +46,6 @@ cargo run --release -p frontend -- --seed 42
 | `--words <FILE>` | Use your own word list instead of the built-in one (format below). |
 | `--scores <FILE>` | Keep high scores in this file. |
 | `--no-scores` | Do not read or write a high-score file. |
-| `--offline` | Do not contact the leaderboard (GitHub). |
 | `--simulate` | Play bot runs without a screen and print how long they last. Takes `--wpm`, `--accuracy` and `--runs`. |
 | `-h`, `--help` | Show help. |
 | `-V`, `--version` | Show the version. |
@@ -68,8 +66,6 @@ cargo run --release -p frontend -- --seed 42
 | End screen | `Enter` | Play again |
 | End screen | `Tab` | Back to the title |
 | End screen | `Esc` | Quit |
-| Leaderboard | `Left` / `Right` | Switch between today and all time |
-| Other screens | `Esc` | Back |
 | Anywhere | `Ctrl+C` | Quit immediately |
 
 `Esc` never ends a run on the first press: from the middle of a game it takes
@@ -150,48 +146,6 @@ The ten best runs are kept in a plain text file:
 Set `TYPESLAYER_SCORES` or pass `--scores <FILE>` to put it somewhere else. If
 the file cannot be written the game says so on the end screen and carries on.
 
-## Online leaderboard
-
-The leaderboard lives in this GitHub repository. There is no server.
-
-- **Daily run.** "Daily run (ranked)" on the title screen plays today's ranked
-  run (the day is UTC). Your best score of the day counts; try as often as you
-  like. "Play" stays a local, unranked run.
-- **Your name is your GitHub login.** Nothing to register. The first daily run
-  of a session asks the GitHub command-line tool who is signed in.
-- **What you need to submit:** a GitHub account and [`gh`](https://cli.github.com)
-  installed and signed in (`gh auth login`). Viewing the leaderboard needs
-  neither.
-- **How a score gets there.** The game does not send its score. It opens an
-  issue on this repository containing a recording of the run. A GitHub Action
-  replays it with the real game rules and, if it holds up, writes the score
-  into `leaderboard/`. It appears on the board a minute or two later.
-- **Everyone gets their own run each day**, derived from the date and their
-  login. The difficulty is identical; the words differ. This is what stops one
-  player handing in another's recording.
-- **Bots.** A replay proves a score follows from the rules, not that a person
-  typed it. Runs faster than 300 WPM are rejected; beyond that this is an
-  honour system.
-
-`--offline` turns all of this off. Daily runs always use the built-in word
-list, whatever `--words` says.
-
-### Running your own leaderboard
-
-A fork has everything it needs: the workflow in
-`.github/workflows/leaderboard.yml` and the checker in `typeslayer-board/`.
-
-1. Fork the repository (it must be public for other people to submit) and make
-   sure Issues and Actions are enabled on the fork.
-2. Put the fork's `owner/name` in `frontend/leaderboard-repo.txt` and build,
-   or set `TYPESLAYER_LEADERBOARD=owner/name` when running.
-3. If the default branch is protected, let GitHub Actions push to it: the
-   workflow commits each accepted run.
-
-When the game rules change, bump `RULES_VERSION` in
-`typeslayer-core/src/balance.rs`. The checker then turns away runs from older
-builds with "please update".
-
 ## Building release binaries
 
 ```bash
@@ -221,10 +175,7 @@ a linker for that target; building on the platform itself avoids that.
 |---|---|
 | `typeslayer-core/` | The game itself. No I/O of any kind: no files, terminal or clock. Time comes in as `Game::update(dt)` and randomness from the seed given to `Game::new`, so the same crate can sit behind any frontend. |
 | `typeslayer-core/src/balance.rs` | Every tuning number. |
-| `frontend/` | The terminal frontend (ratatui + crossterm): input, drawing, the high-score file, the leaderboard client. Builds the `typeslayer` binary. |
-| `typeslayer-board/` | The leaderboard's file format and the checker the GitHub Action runs on each submitted run. |
-| `.github/workflows/leaderboard.yml` | The Action: replays a submitted run and commits the score. |
-| `leaderboard/` | The boards themselves, as JSON written by that Action. |
+| `frontend/` | The terminal frontend (ratatui + crossterm): input, drawing, the high-score file. Builds the `typeslayer` binary. |
 | `DECISIONS.md` | Design calls and the balance table. |
 | `PROGRESS.md` | What is done and what is not. |
 
