@@ -15,7 +15,6 @@ path = "src/main.rs"
 [dependencies]
 # crossterm comes in through ratatui's re-export, so the versions always match.
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+typeslayer-board = { version = "0.1.0", path = "../typeslayer-board" }
 typeslayer-core = { path = "../typeslayer-core" }
-ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }

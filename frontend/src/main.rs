@@ -12,17 +12,16 @@ use std::sync::Arc;
 use frontend::app::{App, OnlineSetup};
 use frontend::cli::{self, Command, PlayOptions, ScoresOption, SimOptions, USAGE};
 use frontend::online::Online;
-use frontend::online::http::HttpApi;
-use frontend::online::profiles::ProfileStore;
-use frontend::scores::{self, ScoreStore, profiles_path};
+use frontend::online::github::GitHub;
+use frontend::scores::{self, ScoreStore};
 use frontend::{simulate, ui};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
-use typeslayer_core::WordBank;
+use typeslayer_core::{Date, WordBank};
 
-/// The leaderboard's address, compiled in from `frontend/api-url.txt`. Empty
-/// until a server has been deployed; the game is then offline-only.
-const BUILT_IN_API: &str = include_str!("../api-url.txt");
+/// The repository that holds the leaderboard, as `owner/name`, compiled in
+/// from `frontend/leaderboard-repo.txt`. Empty turns the leaderboard off.
+const LEADERBOARD_REPO: &str = include_str!("../leaderboard-repo.txt");
 
 /// Time between frames: 30 per second is plenty for a grid of characters.
 const FRAME: Duration = Duration::from_millis(33);
@@ -79,30 +78,34 @@ fn play(options: &PlayOptions) -> Result<(), String> {
     result.map_err(|error| format!("terminal error: {error}"))
 }
 
-/// Works out whether this launch has a leaderboard, and where the player's
-/// names are kept.
+/// Works out whether this launch has a leaderboard to talk to.
 fn online_setup(options: &PlayOptions) -> Result<OnlineSetup, String> {
-    // Daily runs always use the built-in words: the server verifies with them.
+    // Daily runs always use the built-in words: the checker uses them too.
     let ranked_bank =
         WordBank::builtin().map_err(|error| format!("built-in word list: {error}"))?;
     if options.offline {
         return Ok(OnlineSetup::offline(ranked_bank));
     }
-    // TYPESLAYER_API overrides the address compiled into the binary, which is
-    // how a development build is pointed at a local server.
-    let address = std::env::var("TYPESLAYER_API").unwrap_or_else(|_| BUILT_IN_API.to_string());
-    let Some(api) = HttpApi::new(&address) else {
+    // TYPESLAYER_LEADERBOARD overrides the repository named in the build,
+    // which is how a fork points the game at its own board.
+    let repo =
+        std::env::var("TYPESLAYER_LEADERBOARD").unwrap_or_else(|_| LEADERBOARD_REPO.to_string());
+    let Some(github) = GitHub::new(&repo) else {
         return Ok(OnlineSetup::offline(ranked_bank));
     };
-    let profiles = match profiles_path(|name| std::env::var_os(name)) {
-        Some(path) => ProfileStore::open(path),
-        None => ProfileStore::in_memory(),
-    };
     Ok(OnlineSetup {
-        online: Some(Online::new(Arc::new(api))),
-        profiles,
+        online: Some(Online::new(Arc::new(github))),
         ranked_bank,
+        today: Box::new(today_utc),
     })
+}
+
+/// Today's date in UTC, from the system clock.
+fn today_utc() -> Date {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    Date::from_days_since_epoch((seconds / 86_400) as i64)
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {

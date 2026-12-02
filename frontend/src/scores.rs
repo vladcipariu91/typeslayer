@@ -242,12 +242,6 @@ pub fn default_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     override_or(&env, "TYPESLAYER_SCORES", "scores.txt")
 }
 
-/// The file holding the player's leaderboard names: `TYPESLAYER_PROFILES` if
-/// set, otherwise `profiles.json` in the game's data folder.
-pub fn profiles_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    override_or(&env, "TYPESLAYER_PROFILES", "profiles.json")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,15 +368,5 @@ mod tests {
         let home =
             default_path(env(&[("HOME", "/home/a"), ("APPDATA", "/appdata")])).expect("a location");
         assert!(home.ends_with("typeslayer/scores.txt"), "{home:?}");
-
-        let profiles = profiles_path(env(&[("HOME", "/home/a"), ("APPDATA", "/appdata")]))
-            .expect("a location");
-        assert_eq!(profiles.parent(), home.parent(), "both live in one folder");
-        assert!(profiles.ends_with("typeslayer/profiles.json"));
-        assert_eq!(
-            profiles_path(env(&[("TYPESLAYER_PROFILES", "/x/p.json")])),
-            Some(PathBuf::from("/x/p.json"))
-        );
-        assert_eq!(profiles_path(env(&[])), None);
     }
 }

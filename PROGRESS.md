@@ -5,33 +5,37 @@ Read this and DECISIONS.md first when resuming.
 ## Status
 
 The single-player game is complete and playable (`cargo run --release -p
-frontend`). Two things have happened since the first finished version:
+frontend`). Since the first finished version:
 
 1. **Gameplay v2** (done): no rounds, endless run with rising difficulty,
    levels every 30 s that raise max HP, Medics carrying healing words,
    recurring bosses. See "Gameplay v2" in DECISIONS.md.
-2. **Online leaderboard** (in progress, branch `leaderboard`). See "Online
-   leaderboard" in DECISIONS.md for the design.
+2. **Leaderboard** (built, not yet live): hosted in the GitHub repository
+   itself. A first version on Firebase was built and then replaced when the
+   author chose to open-source the project and avoid a paid plan. See
+   "Leaderboard v2" in DECISIONS.md.
 
-`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
-warnings` and `cargo test --workspace` all pass.
+All work since the first version is on the `leaderboard` branch, unpushed.
 
 ### Leaderboard progress
 
-- [x] Core: fixed 60 Hz tick, input recording, `replay::verify`.
-- [x] `typeslayer-wasm`: the verifier as a WebAssembly module.
-- [x] Server (`server/`): register / recover names, daily seed, submit, top
-  scores, Firestore storage and rules. 35 tests, plus 10 against the Firestore
-  emulator.
-- [x] Game: HTTP client, local profiles, daily run, submission with retries.
-- [x] Game: menu, name entry, recovery, players and leaderboard screens.
-- [x] End to end: the real binary against `npm run dev`, driven through a
-  pseudo-terminal (register, play the daily run, submit, appear on the board,
-  second launch remembers the name, `--offline` hides it all).
-- [ ] **Not deployed.** There is no Firebase project yet. Creating one,
-  switching it to the paid plan, signing in and deploying need the author's
-  Google account: steps in `server/README.md`. Until the address is in
-  `frontend/api-url.txt` the game is local only.
+- [x] Core: fixed 60 Hz tick, input recording, `replay::verify`, dates and
+  `ranked_seed(date, login)`.
+- [x] `typeslayer-board`: board file format, submission checking, the
+  `typeslayer-board submit` tool. Unit tests plus tests that run the real
+  binary.
+- [x] `.github/workflows/leaderboard.yml`: runs the tool on each `score:`
+  issue, commits the result, comments and closes.
+- [x] Game: GitHub sign-in through `gh`, daily run on the player's seed,
+  submission as an issue with retries, leaderboard screen.
+- [ ] **Never run on GitHub.** The workflow has not executed once: that needs
+  the branch pushed to `main` and a real issue. First real run may turn up
+  mistakes that local tests cannot (permissions, the runner's Rust version,
+  `gh` behaviour).
+- [ ] **The repository is private.** Other people can only submit or view
+  once it is public. That is the author's decision.
+- [ ] Release builds for macOS, Linux and Windows.
+- [ ] The Claude Code plugin.
 
 ## Done
 
@@ -65,11 +69,13 @@ Finish the leaderboard list above. Ideas deliberately left out so far:
 
 ## Known issues and unverified points
 
-- The server has never run on real Firebase, only locally and against the
-  Firestore emulator. The first real deployment may turn up configuration
-  details (region, permissions, cold-start time) that the emulator does not.
+- The leaderboard workflow has never run on GitHub (see above).
+- The real game binary was not driven end to end against the GitHub flow: the
+  machine kept sleeping during the attempt. The same path is covered piecewise
+  by tests (the game against a fake `gh`, the app against the real checker,
+  the checker binary on generated submissions).
 - A submission that fails three times is dropped, not kept for later.
-- The leaderboard screens have been checked as rendered text, not by eye.
+- The leaderboard screen has been checked as rendered text, not by eye.
 
 - Not played by a human. Feel, readability at speed, and whether the colours
   work on a light terminal theme have only been judged from rendered frames

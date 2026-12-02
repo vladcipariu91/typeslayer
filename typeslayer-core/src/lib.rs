@@ -6,6 +6,7 @@
 //! a test) can drive it and every run is reproducible.
 
 pub mod balance;
+pub mod daily;
 pub mod enemy;
 pub mod error;
 pub mod game;
@@ -14,6 +15,7 @@ pub mod replay;
 pub mod sim;
 pub mod words;
 
+pub use daily::{Date, ranked_seed};
 pub use enemy::{Enemy, EnemyId, EnemyKind};
 pub use error::{InvalidWord, WordListError};
 pub use game::{Game, GameEvent, Input, Phase, Player, Progress, Stats};

@@ -289,3 +289,64 @@ new target, so a person at the same speed will do somewhat worse.
   example in `typeslayer-wasm`, used only by the server tests; a shipped one
   would be a ready-made cheat.
 - **Not built:** prebuilt downloads per operating system for itch.io.
+
+## Leaderboard v2: GitHub instead of a server (2026-12-01)
+
+The author decided against a paid plan and to open-source the project, with
+this repository as the one trusted source. This **replaces** "Online
+leaderboard" and "Leaderboard: how it was built" above. The Firebase server,
+the WebAssembly verifier and the name, recovery-code and player screens were
+built, tested and then removed; they are in the history at commit `46caede`.
+
+- **The repository is the leaderboard.** A run is submitted as an issue whose
+  body carries the replay. `.github/workflows/leaderboard.yml` builds
+  `typeslayer-board`, replays the run and commits the result to
+  `leaderboard/days/<date>.json` and `leaderboard/alltime.json`. The game reads
+  those files over HTTPS. No server, no database, no secret, no cost: standard
+  runners are free for public repositories (GitHub billing docs, checked
+  2026-12-01).
+- **Identity is the GitHub login that opened the issue.** GitHub vouches for
+  it, so names are unique and cannot be forged, and there is nothing to
+  register, recover or store. The price is that submitting needs a GitHub
+  account. Fine for the intended audience (Claude Code users).
+- **The game talks to GitHub through `gh`**, not with a token of its own. It
+  never sees or stores a credential. Reading the boards needs no `gh`.
+- **Each player gets their own seed each day** (`ranked_seed(date, login)`).
+  Issues are public, so with one shared seed anyone could copy the top
+  player's replay into their own issue. Tying the seed to the login makes a
+  copied replay fail: it is not a run of the copier's seed. Everyone still
+  faces the same difficulty ramp; only words and lanes differ. This replaces
+  "everyone plays the same run" from the first design.
+- **Seeds are public and derived, not secret.** Anyone can work out
+  tomorrow's seed and practise it. With unlimited attempts per day that buys
+  only extra practice, and it removes the need for a secret and a scheduled
+  job that publishes the seed (which GitHub disables on quiet repositories).
+- **Open source does not weaken any of this.** A score counts because the run
+  replays, not because anything is hidden.
+- **Bots are bounded, not prevented.** The bot used for balancing is in this
+  repository, so producing a valid machine-typed run is easy. Runs above 300
+  WPM, or with 30 correct keys inside a second, are rejected. Beyond that the
+  board is an honour system, and the maintainer can delete entries.
+- **The workflow treats the issue as hostile input.** The body reaches the
+  checker only through an environment variable and a file, never inside a
+  command line. The checker is always built from the default branch.
+- **Simultaneous submissions** are handled by retrying: if the push loses a
+  race, the job resets to the new board and redoes its update. A concurrency
+  group was not used because GitHub cancels all but the newest waiting run,
+  which would drop submissions.
+- **A damaged board file stops recording** rather than being overwritten.
+- **The default leaderboard is this repository** (`frontend/leaderboard-repo.txt`).
+  A fork that wants its own board changes that file or sets
+  `TYPESLAYER_LEADERBOARD`. An empty or malformed value turns the leaderboard
+  off.
+- **While the repository is private**, the public file address returns 404, so
+  the game falls back to asking `gh` for the file. That lets the owner test
+  before going public.
+- **The end screen says "submitted", not a rank.** Checking happens on GitHub
+  a minute or two later; the leaderboard screen shows the result.
+- **Dependencies:** the frontend dropped `serde` and `serde_json` as direct
+  dependencies and uses `ureq` only to download board files.
+  `typeslayer-board` uses `serde` and `serde_json` for the board files.
+- **Planned, not built:** release builds per operating system, and the Claude
+  Code plugin (`/typeslayer` asks, downloads the build, verifies its checksum
+  and opens it in a new terminal window).

@@ -15,7 +15,7 @@ OPTIONS:
     --words <FILE>    Use a custom word list instead of the built-in one
     --scores <FILE>   Where to keep high scores (default: per-user data dir)
     --no-scores       Do not read or write a high-score file
-    --offline         Do not contact the leaderboard
+    --offline         Do not contact the leaderboard (GitHub)
     --simulate        Play bot runs headlessly and print balance figures
         --wpm <N>         Bot typing speed for --simulate (default 60)
         --accuracy <P>    Bot accuracy in percent for --simulate (default 95)
