@@ -17,8 +17,8 @@ Since the first finished version:
    (2026-12-02). See "Leaderboard removed" in DECISIONS.md for what went, what
    stayed and which commits hold the old code.
 
-All of this is on the `leaderboard` branch, unpushed. The branch name is now
-misleading; it holds the gameplay changes too.
+All of this was done on the `leaderboard` branch and has been fast-forwarded
+into `main`.
 
 ## Done
 
